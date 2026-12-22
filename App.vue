@@ -17,7 +17,7 @@ import {
   Box,
 } from '@lucide/vue'
 import Plan from './Plan.vue'
-import { catalog } from './layout'
+import { objects } from './layout'
 const session = (sessionStorage.zhijv ||= crypto.randomUUID())
 const layout = ref({ items: [], history: [] }),
   selected = ref(''),
@@ -206,7 +206,7 @@ onMounted(() => action('state'))
         </div>
         <div class="field">
           <button class="target" v-if="target" @click="selected = ''">
-            <Box />{{ catalog[target.key][0] }}<X />
+            <Box />{{ objects[target.key][0] }}{{ target.fixed ? ' · 固定' : '' }}<X />
           </button>
           <textarea
             v-model="draft"

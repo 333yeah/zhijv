@@ -1,13 +1,13 @@
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
 import { extname } from 'node:path'
-import { initial, exportPlan } from './drawing.js'
+import { initial, exportPlan, selectable } from './drawing.js'
 import { chat } from './agent.js'
 
 const sessions = new Map()
 const fresh = () => ({ list: initial, history: [], undo: [], busy: false })
 const view = (s) => ({
-  items: s.list,
+  items: selectable(s.list),
   canUndo: !!s.undo.length,
   history: s.history,
   configured: !!process.env.DEEPSEEK_API_KEY,

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { initial } from './drawing.js'
+import { fixed, initial, selectable } from './drawing.js'
 import { change, inspect, measure, fixtures, footprint } from './layout.js'
 import { clearance, rect, overlap, transform } from './geometry.js'
 import { chat } from './agent.js'
@@ -100,4 +100,34 @@ test('a preflight never commits even if the model tries to edit', async () => {
   assert.ok(events.some((e) => e.failed))
   assert.ok(events.some((e) => e.tool === 'check_collisions'))
   assert.equal(events.at(-1).analysis.target, table.id)
+})
+
+test('bathroom objects support measurement but remain fixed', () => {
+  const list = selectable(initial)
+  assert.deepEqual(
+    fixed.map((i) => i.key),
+    ['bathtub', 'washbasin', 'toilet'],
+  )
+  assert.deepEqual(inspect(list), inspect(initial))
+  for (const { id, key } of fixed) {
+    assert.throws(() => change(list, [{ op: 'remove', id }]), /固定/)
+    assert.throws(() => change(initial, [{ op: 'add', key, x: 2000, y: 7900 }]), /无效/)
+  }
+})
+test('horizontal and vertical components belong to the shortest segment, including zero legs', () => {
+  const [tub, sink, wc] = fixed.map((i) => i.id)
+  for (const [a, b, x, y] of [
+    [tub, wc, 100, 2200],
+    [wc, tub, 100, 2200],
+    [sink, wc, 0, 2500],
+    [tub, sink, 50, 0],
+    [sink, 'right', 150, 0],
+    [wc, 'right', 0, 0],
+  ]) {
+    const d = measure(fixed, a, b)
+    assert.deepEqual([d.horizontalMm, d.verticalMm], [x, y])
+    assert.equal(d.mm, Math.round(Math.hypot(x, y) * 10) / 10)
+  }
+  const hit = measure(initial, desk.id, '儿童房门')
+  assert.deepEqual([hit.horizontalMm, hit.verticalMm], [0, 0])
 })

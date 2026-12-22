@@ -19,6 +19,13 @@ export const catalog = {
   shelf: ['书架', 'furn.shelf', 1600, 350, { length: 1600, depth: 350 }],
   fridge: ['冰箱', 'arch.fridge', 600, 650, { width: 600, depth: 650, doors: 1 }],
 }
+// Plumbing fixtures can be inspected but must never enter the editable catalog.
+export const bathroom = {
+  bathtub: ['浴缸', 'arch.bathtub', 1700, 750],
+  washbasin: ['洗手台', 'arch.washbasin', 600, 450],
+  toilet: ['马桶', 'arch.toilet', 380, 700],
+}
+export const objects = { ...catalog, ...bathroom }
 // Inner faces and door clearances for the bundled house only.
 export const rooms = [
   ['主卧', 150, 150, 3750, 3950],
@@ -36,7 +43,7 @@ export const blocked = [
   ['橱柜', 5250, 8250, 7650, 8850],
 ]
 export function offset(key, angle) {
-  const [, , w, h] = catalog[key],
+  const [, , w, h] = objects[key],
     a = (angle * Math.PI) / 180
   const x = w / 2,
     y = key === 'dining' ? 450 : h / 2
@@ -56,12 +63,12 @@ export function nodeFor({ key, id, x, y, angle }) {
     ...(kind ? { type: 'parametric', kind, props } : { type: 'rect', width, height }),
   }
 }
-export function fromHouse(doc) {
+export function fromHouse(doc, types = catalog) {
   const list = []
   for (const n of Object.values(doc.nodes)) {
     if (n.layer !== 'furniture') continue
-    const key = Object.keys(catalog).find((k) => {
-      const [, kind, , , props = {}] = catalog[k]
+    const key = Object.keys(types).find((k) => {
+      const [, kind, , , props = {}] = types[k]
       return kind === n.kind && Object.entries(props).every(([p, v]) => n.props[p] === v)
     })
     if (!key) continue
@@ -73,7 +80,7 @@ export function fromHouse(doc) {
 }
 // Footprints are specified in local coordinates relative to the editor centre.
 export function localParts(key) {
-  const [, , w, h] = catalog[key]
+  const [, , w, h] = objects[key]
   if (key === 'sofa') return [rect(-1300, -900, 1300, 0), rect(-1300, 0, -400, 900)]
   if (key === 'dining')
     return [
@@ -106,7 +113,7 @@ export const fixtures = blocked.map(([name, l, t, r, b]) => {
 export function describe(item) {
   const [l, t, r, b] = bounds(item)
   const room = rooms.find(([, x, y, u, v]) => l >= x && t >= y && r <= u && b <= v)?.[0]
-  return { ...item, name: catalog[item.key][0], room, box: [l, t, r, b] }
+  return { ...item, name: objects[item.key][0], room, box: [l, t, r, b] }
 }
 function issuesFor(item, others) {
   const { room, name, id } = describe(item),
@@ -119,12 +126,13 @@ function issuesFor(item, others) {
       report(f.name, name + '与' + f.name + (f.name.endsWith('门') ? '开启范围' : '') + '重叠')
   }
   for (const other of others) {
-    if (overlap(shape, footprint(other))) report(other.id, name + '与' + catalog[other.key][0] + '重叠')
+    if (overlap(shape, footprint(other))) report(other.id, name + '与' + objects[other.key][0] + '重叠')
   }
   return issues
 }
 export function inspect(list) {
-  return list.flatMap((item, i) => issuesFor(item, list.slice(i + 1)))
+  const editable = list.filter((i) => !i.fixed)
+  return editable.flatMap((item, i) => issuesFor(item, editable.slice(i + 1)))
 }
 function validate(item, list) {
   const hit = issuesFor(
@@ -163,7 +171,8 @@ function walls(room) {
       ],
     ],
   }
-  const door = blocked.find(([name]) => name === room + '门')
+  const door =
+    room === '卫生间' ? ['卫生间门', 3950, 3200, 4700, 3950] : blocked.find(([name]) => name === room + '门')
   if (door) {
     const y = room === '书房' ? t : b
     sides[y === t ? 'top' : 'bottom'] = [
@@ -196,7 +205,7 @@ export function measure(list, id, target) {
   let parts, label
   if (b) {
     parts = footprint(b)
-    label = catalog[b.key][0]
+    label = objects[b.key][0]
   } else if (fixture) {
     parts = fixture.parts
     label = fixture.name + (fixture.name.endsWith('门') ? '开启范围' : '')
@@ -206,6 +215,9 @@ export function measure(list, id, target) {
     label = wallNames[target]
   } else throw Error('请选择有效家具、墙面或固定设施')
   const result = clearance(footprint(a), parts)
+  // Both legs are projections of the same shortest segment, before rounding.
+  const component = (axis) =>
+    result.collision ? 0 : Math.round(Math.abs(result.to[axis] - result.from[axis]) * 10) / 10
   return {
     ...result,
     id,
@@ -213,6 +225,8 @@ export function measure(list, id, target) {
     name: first.name,
     label,
     mm: Math.round(result.mm * 10) / 10,
+    horizontalMm: component(0),
+    verticalMm: component(1),
     ...(b ? { centerMm: Math.round(Math.hypot(a.x - b.x, a.y - b.y) * 10) / 10 } : {}),
   }
 }
@@ -261,6 +275,7 @@ export function change(list, actions) {
       next.push(item)
     } else {
       if (!item) throw Error('找不到家具，请核对 id')
+      if (item.fixed) throw Error('固定设施仅支持测量')
       if (a.op === 'remove') next.splice(next.indexOf(item), 1)
       else if (a.op === 'move') {
         if (a.x !== undefined || a.y !== undefined) {

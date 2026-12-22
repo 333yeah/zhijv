@@ -2,9 +2,11 @@ import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { fromHouse, nodeFor } from './layout.js'
+import { fromHouse, nodeFor, bathroom } from './layout.js'
 export const house = JSON.parse(readFileSync('house.opencalque'))
 export const initial = fromHouse(house)
+export const fixed = fromHouse(house, bathroom).map((item) => ({ ...item, fixed: true }))
+export const selectable = (list) => [...list, ...fixed]
 export function cli(doc, ops) {
   const dir = mkdtempSync(join(tmpdir(), 'zhijv-'))
   try {

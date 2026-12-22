@@ -1,3 +1,4 @@
+import { selectable } from './drawing.js'
 import { catalog, change, describe, rooms, blocked, inspect, measure } from './layout.js'
 
 const tools = [
@@ -54,7 +55,7 @@ const tools = [
 const schema = (name) => tools.find((t) => t.function.name === name).function.parameters
 schema('check_collisions').properties.actions = schema('edit_layout').properties.actions
 
-const prompt = `你是智居，中文住宅家具布局助手。每轮先用get_layout了解当前真实状态。问距离必须调用measure_distance，不要用box估算，mm是边缘净距，centerMm为中心距。墙面用wall或方向。问碰撞、是否挡门、能否移动必须调用check_collisions，门的blocked矩形是开门扇区的外包框，不可仅凭框判断碰撞，假设操作只预检，禁止调用edit_layout。仅在用户明确要求实际修改时才调用edit_layout。检查或测量后用简短中文回答，不要声称能保证安全。只调整可编辑家具，墙门窗厨卫固定。坐标单位毫米，向右和向下为正，1厘米=10毫米，角度单位度。box和房间为[左,上,右,下]，x,y是含旋转后家具中心，0°朝下。通道和卫生间不可放置。尽量留出通道，避开门、橱柜和其他家具。沙发前加茶几务必用 {"op":"add","key":"coffee","near":"沙发实际id","side":"front","gap":300}，用户指定间距时用指定值代替300，系统按沙发移动后坐标自动算位置。用户给目标但没给坐标时，自主计算并提交可行方案，不要只给建议。未经要求不增删，不改其他家具。明确指定距离或方向时严格遵守，若无法执行说明原因并询问；自由选位冲突时换位置重试。多件变更一次提交。成功后系统自动结束本轮。对象歧义时优先使用当前选中家具或最近对话，否则询问。仅在不需修改或无法完成时用短句回答，不得虚构操作成功。`
+const prompt = `你是智居，中文住宅家具布局助手。每轮先用get_layout了解当前真实状态。问距离必须调用measure_distance，不要用box估算，mm是边缘净距，centerMm为中心距。回答测距问题时同时给出净距、水平距离horizontalMm和竖直距离verticalMm，后二者为净距线段在两轴的绝对分量。fixed为true的浴缸、洗手台和马桶只能选中和测距，禁止编辑。墙面用wall或方向。问碰撞、是否挡门、能否移动必须调用check_collisions，门的blocked矩形是开门扇区的外包框，不可仅凭框判断碰撞，假设操作只预检，禁止调用edit_layout。仅在用户明确要求实际修改时才调用edit_layout。检查或测量后用简短中文回答，不要声称能保证安全。只调整可编辑家具，墙门窗厨卫固定。坐标单位毫米，向右和向下为正，1厘米=10毫米，角度单位度。box和房间为[左,上,右,下]，x,y是含旋转后家具中心，0°朝下。通道和卫生间不可放置。尽量留出通道，避开门、橱柜和其他家具。沙发前加茶几务必用 {"op":"add","key":"coffee","near":"沙发实际id","side":"front","gap":300}，用户指定间距时用指定值代替300，系统按沙发移动后坐标自动算位置。用户给目标但没给坐标时，自主计算并提交可行方案，不要只给建议。未经要求不增删，不改其他家具。明确指定距离或方向时严格遵守，若无法执行说明原因并询问；自由选位冲突时换位置重试。多件变更一次提交。成功后系统自动结束本轮。对象歧义时优先使用当前选中家具或最近对话，否则询问。仅在不需修改或无法完成时用短句回答，不得虚构操作成功。`
 
 async function deepseek(messages, readOnly) {
   if (!process.env.DEEPSEEK_API_KEY) throw Error('请在服务端配置 DEEPSEEK_API_KEY')
@@ -79,6 +80,7 @@ async function deepseek(messages, readOnly) {
 }
 
 export async function chat(list, history, text, selected, emit, ask = deepseek, readOnly = false) {
+  const all = selectable(list)
   const messages = [
     {
       role: 'system',
@@ -89,7 +91,7 @@ export async function chat(list, history, text, selected, emit, ask = deepseek, 
           : ''),
     },
     ...history.slice(-10),
-    { role: 'user', content: text + '\n当前选中 id：' + (list.find((i) => i.id === selected)?.id || '无') },
+    { role: 'user', content: text + '\n当前选中 id：' + (all.find((i) => i.id === selected)?.id || '无') },
   ]
   let read = false
   for (let round = 0; round < 5; round++) {
@@ -111,7 +113,7 @@ export async function chat(list, history, text, selected, emit, ask = deepseek, 
           result = {
             rooms,
             blocked,
-            items: list.map(describe),
+            items: all.map(describe),
             catalog: Object.entries(catalog).map(([key, [name, , width, height]]) => ({
               key,
               name,
@@ -119,10 +121,10 @@ export async function chat(list, history, text, selected, emit, ask = deepseek, 
               height,
             })),
           }
-          emit({ step: '已读取户型 · ' + list.length + ' 件家具', tool: 'get_layout' })
+          emit({ step: '已读取户型 · ' + all.length + ' 件家具及设施', tool: 'get_layout' })
         } else if (call.function.name === 'measure_distance' && read) {
           const { id, target } = JSON.parse(call.function.arguments)
-          result = measure(list, id, target)
+          result = measure(all, id, target)
           emit({
             tool: 'measure_distance',
             step: result.name + ' → ' + result.label + ' · ' + result.mm + ' mm',

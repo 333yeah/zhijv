@@ -14,7 +14,7 @@ import {
   CircleCheck,
 } from '@lucide/vue'
 import {
-  catalog,
+  objects,
   offset,
   describe,
   measure,
@@ -135,7 +135,7 @@ function finish(e) {
 </script>
 <template>
   <section class="canvas" :class="{ analyzing: mode }" @keydown.esc="setMode('')">
-    <div class="legend"><span class="floor">1F</span> 平面布局 <i /> {{ items.length }} 件家具</div>
+    <div class="legend"><span class="floor">1F</span> 平面布局 <i /> {{ items.length }} 件家具及设施</div>
     <div class="tags">
       <button
         title="测量距离"
@@ -207,11 +207,14 @@ function finish(e) {
           v-for="i in items"
           :key="i.id"
           :data-id="i.id"
-          class="piece"
-          :class="[i.key, { chosen: !mode && selected === i.id, recent: !mode && changed.includes(i.id) }]"
+          :class="[
+            i.fixed ? 'fixed-object' : 'piece',
+            i.key,
+            { chosen: !mode && selected === i.id, recent: !mode && changed.includes(i.id) },
+          ]"
           :style="{ transform: 'translate(' + i.x + 'px,' + i.y + 'px) rotate(' + i.angle + 'deg)' }"
         >
-          <title>{{ catalog[i.key][0] }}</title>
+          <title>{{ objects[i.key][0] }}</title>
           <polygon
             v-for="(poly, k) in localParts(i.key)"
             :key="k"
@@ -226,6 +229,7 @@ function finish(e) {
                 .join(' ') +
               ')'
             "
+            v-if="!i.fixed"
             v-html="paths[i.key]"
           />
           <polygon
@@ -247,6 +251,11 @@ function finish(e) {
         <g class="analysis-layer" :class="{ danger: mode === 'check' || measured?.collision }">
           <polygon v-for="(poly, index) in marked" :key="index" :points="poly.flat().join(' ')" />
           <g v-if="measured?.from" class="distance-line">
+            <path
+              v-if="measured.horizontalMm && measured.verticalMm"
+              class="projection"
+              :d="'M' + measured.from.join(' ') + ' H' + measured.to[0] + ' V' + measured.to[1]"
+            />
             <line :x1="measured.from[0]" :y1="measured.from[1]" :x2="measured.to[0]" :y2="measured.to[1]" />
             <circle v-for="p in [measured.from, measured.to]" :cx="p[0]" :cy="p[1]" r="75" />
             <g
@@ -278,18 +287,25 @@ function finish(e) {
       </template>
       <template v-else>
         <Ruler />
-        <div v-if="measured" class="report">
+        <div v-if="measured" class="report measurements">
           <strong>{{ measured.name }} → {{ measured.label }}</strong>
           <div>
             净距 <b>{{ measured.mm }} mm</b> <span v-if="measured.collision" class="alert">重叠</span>
             <span v-if="measured.centerMm != null"> · 中心距 {{ measured.centerMm }} mm</span>
           </div>
+          <div class="components">
+            <span
+              >水平 <b>{{ measured.horizontalMm }} mm</b></span
+            ><span
+              >竖直 <b>{{ measured.verticalMm }} mm</b></span
+            >
+          </div>
         </div>
         <div class="report" v-else-if="item(first)">
-          <strong>{{ catalog[item(first).key][0] }}</strong>
-          <div>再点一件家具，或选择墙面</div>
+          <strong>{{ objects[item(first).key][0] }}</strong>
+          <div>再点一个对象，或选择墙面</div>
         </div>
-        <span v-else>依次点击两件家具，测量边缘净距</span>
+        <span v-else>依次点击两个对象，测量边缘净距</span>
         <select
           v-if="first"
           aria-label="测量到墙面"
@@ -311,8 +327,13 @@ function finish(e) {
         <button title="适合画布" @click="scale(100)"><Maximize /></button>
       </div>
       <div class="selected" v-if="current">
-        <Scan />{{ describe(current).room }} · {{ catalog[current.key][0] }}
-        <small>{{ current.angle }}°</small><button @click="emit('select', '')" title="取消选择"><X /></button>
+        <Scan />{{ describe(current).room }} · {{ objects[current.key][0] }}
+        <small>{{ current.fixed ? '固定设施' : current.angle + '°' }}</small><button
+          @click="emit('select', '')"
+          title="取消选择"
+        >
+          <X />
+        </button>
       </div>
       <span class="hint" v-else
         ><MousePointer2 />{{ zoom > 100 ? '拖动画布平移' : '点击家具可指定调整对象' }}</span
