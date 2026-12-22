@@ -101,6 +101,7 @@ createServer(async (req, res) => {
         emit,
         undefined,
         data.readOnly === true,
+        data.simulation,
       )
       if (log.length) {
         s.undo.push({ list: s.list, history: s.history })

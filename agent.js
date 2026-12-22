@@ -1,3 +1,4 @@
+import { options, simulate, summary, modes, places, scenarios, widths } from './simulation.js'
 import { selectable } from './drawing.js'
 import { catalog, change, describe, rooms, blocked, inspect, measure } from './layout.js'
 
@@ -6,6 +7,23 @@ const tools = [
     name: 'get_layout',
     description: '读取当前房间、家具坐标、禁放区和可添加的家具。每轮先调用。',
     parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'simulate_life',
+    description:
+      '只读模拟生活动线。scene: daily 日常起居，night 夜间如厕，party 多人聚餐，custom 单条路线（指定 from,to）。view: routes 动线，heat 人流热力图，stress 空间压力测试。width是通行直径毫米，可选500/650/800。起终点编码 ' +
+      JSON.stringify(places),
+    parameters: {
+      type: 'object',
+      properties: {
+        scene: { type: 'string', enum: Object.keys(scenarios) },
+        view: { type: 'string', enum: Object.keys(modes) },
+        width: { type: 'integer', enum: widths },
+        from: { type: 'string', enum: Object.keys(places) },
+        to: { type: 'string', enum: Object.keys(places) },
+      },
+      required: ['scene', 'view'],
+    },
   },
   {
     name: 'measure_distance',
@@ -79,13 +97,18 @@ async function deepseek(messages, readOnly) {
   return msg
 }
 
-export async function chat(list, history, text, selected, emit, ask = deepseek, readOnly = false) {
+export async function chat(list, history, text, selected, emit, ask = deepseek, readOnly = false, context) {
   const all = selectable(list)
+  const current = options(context)
+  const simulationPrompt =
+    '用户问步行、路线、生活模拟、人流热力图、拥堵、通行、空间压力时，先get_layout，再调用simulate_life，不能用直线测距代替。指定两地点用custom，起夜用night。每条路线meters是单次距离，总meters是可达行程按预设次数累计距离。输出简短中文结论，区分热度和真实拥堵、开门冲突与开门后可达性，不要臆测卡点、尺寸或安全性。除非明确要求改图，只做分析。界面会自动切换到所选视图。当前场景参数：' +
+    JSON.stringify(current)
   const messages = [
     {
       role: 'system',
       content:
         prompt +
+        simulationPrompt +
         (readOnly
           ? '本轮为只读预检。所有调整都用 check_collisions 的 actions 参数进行试摆，告知试摆结果和当前图纸未改变。'
           : ''),
@@ -122,6 +145,27 @@ export async function chat(list, history, text, selected, emit, ask = deepseek, 
             })),
           }
           emit({ step: '已读取户型 · ' + all.length + ' 件家具及设施', tool: 'get_layout' })
+        } else if (call.function.name === 'simulate_life' && read) {
+          const args = JSON.parse(call.function.arguments)
+          const settings = options({
+            ...current,
+            ...args,
+            frequencies: args.scene && args.scene !== current.scene ? null : current.frequencies,
+          })
+          result = summary(simulate(all, settings))
+          emit({
+            tool: 'simulate_life',
+            step:
+              result.scene +
+              ' · ' +
+              modes[settings.view] +
+              ' · ' +
+              result.passed +
+              '/' +
+              result.routes.length +
+              ' 条可达',
+            analysis: { mode: 'simulation', settings },
+          })
         } else if (call.function.name === 'measure_distance' && read) {
           const { id, target } = JSON.parse(call.function.arguments)
           result = measure(all, id, target)
