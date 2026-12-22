@@ -1,0 +1,80 @@
+import {createServer} from 'node:http'
+import {readFileSync} from 'node:fs'
+import {extname} from 'node:path'
+import {initial,exportPlan} from './drawing.js'
+import {chat} from './agent.js'
+
+const sessions=new Map()
+const fresh=()=>({list:initial,history:[],undo:[],busy:false})
+const view=s=>({items:s.list,canUndo:!!s.undo.length,history:s.history,configured:!!process.env.DEEPSEEK_API_KEY})
+const types={'.html':'text/html','.css':'text/css','.js':'text/javascript','.json':'application/json'}
+let active=0,requests=[]
+setInterval(()=>{
+  for(const [key,s] of sessions)if(!s.busy&&Date.now()-s.time>4*3600000)sessions.delete(key)
+},600000).unref()
+
+createServer(async(req,res)=>{
+  const path=new URL(req.url,'http://localhost').pathname
+  res.setHeader('X-Content-Type-Options','nosniff')
+  res.setHeader('Cache-Control','no-store')
+  function fail(code,error){res.writeHead(code,{'Content-Type':'application/json'});res.end(JSON.stringify({error}))}
+  if(req.method==='GET'){
+    const file=path==='/'?'/index.html':path
+    if(!/^\/(index\.html|plan\.json|assets\/[\w.-]+\.(js|css))$/.test(file))return fail(404,'找不到文件')
+    try{
+      const body=readFileSync('dist'+file)
+      res.setHeader('Content-Type',types[extname(file)]+'; charset=utf-8')
+      return res.end(body)
+    }catch{return fail(404,'请先运行 npm run build')}
+  }
+  if(req.method!=='POST'||!req.headers['content-type']?.startsWith('application/json')||req.headers['sec-fetch-site']==='cross-site')return fail(403,'请求被拒绝')
+  let data
+  try{
+    let raw=''
+    req.setEncoding('utf8')
+    for await(const part of req){raw+=part;if(raw.length>4096)return fail(413,'请求太长')}
+    data=JSON.parse(raw)
+  }catch{return fail(400,'请求格式错误')}
+  const key=data?.session
+  if(typeof key!=='string'||!/^[-a-f0-9]{36}$/.test(key))return fail(400,'会话无效')
+  if(!sessions.has(key)){
+    if(sessions.size>=200)return fail(429,'会话过多')
+    sessions.set(key,fresh())
+  }
+  const s=sessions.get(key)
+  s.time=Date.now()
+  if(s.busy)return fail(409,'请等待当前调整完成')
+  if(path==='/export'){
+    try{return res.end(exportPlan(s.list))}catch{return fail(500,'导出失败')}
+  }
+  if(path==='/undo'){
+    const snapshot=s.undo.pop()
+    if(snapshot)Object.assign(s,snapshot)
+  }else if(path==='/reset')Object.assign(s,fresh())
+  else if(path==='/chat'){
+    const text=data.text
+    if(typeof text!=='string'||!text.trim()||text.length>500)return fail(400,'请输入 1 至 500 字')
+    requests=requests.filter(t=>Date.now()-t<60000)
+    if(active>=3||requests.length>=12)return fail(429,'请求较多，请稍后再试')
+    requests.push(Date.now())
+    active++;s.busy=true
+    res.writeHead(200,{'Content-Type':'application/x-ndjson','X-Accel-Buffering':'no'})
+    const emit=obj=>res.write(JSON.stringify(obj)+'\n')
+    try{
+      emit({step:'正在理解需求'})
+      const {next,log,reply}=await chat(s.list,s.history,text,data.selected,emit)
+      if(log.length){
+        s.undo.push({list:s.list,history:s.history})
+        if(s.undo.length>30)s.undo.shift()
+      }
+      s.list=next
+      s.history=[...s.history,{role:'user',content:text},{role:'assistant',content:reply}].slice(-30)
+      emit({...view(s),log})
+    }catch(e){
+      emit({error:/^(DeepSeek|请在服务端|未找到|模型未)/.test(e.message)?e.message:'模型连接超时或不可用，请重试。'})
+    }finally{active--;s.busy=false;res.end()}
+    return
+  }else if(path!=='/state')return fail(404,'未知操作')
+  res.setHeader('Content-Type','application/json')
+  res.end(JSON.stringify(view(s)))
+}).listen(Number(process.env.PORT||3000),process.env.HOST||'0.0.0.0')
