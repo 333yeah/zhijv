@@ -127,6 +127,7 @@ test('a model trial returns two simulations with the same settings, keeps the or
     true,
   )
   assert.match(output.reply, /32 → 48/)
+  assert.match(output.reply, /共同可达 32 次，累计步行 217.2 → 217 m/)
   assert.doesNotMatch(output.reply, /错误推断/)
   assert.equal(output.next, initial)
   const { preview } = events.at(-1)

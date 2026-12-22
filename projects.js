@@ -1,3 +1,4 @@
+import { objects } from './layout.js'
 import { options } from './simulation.js'
 
 export const archiveKey = 'zhijv.plans.v1'
@@ -23,4 +24,60 @@ export function changedIds(left, right) {
       ),
     ),
   ]
+}
+
+// Furniture order matters where multiple objects share the same route anchor.
+export function sameLayout(list, snapshot) {
+  return (
+    Array.isArray(snapshot) &&
+    list.length === snapshot.length &&
+    list.every(({ id, key, x, y, angle }, i) => {
+      const item = snapshot[i]
+      return item?.id === id && item.key === key && item.x === x && item.y === y && item.angle === angle
+    })
+  )
+}
+
+export const previewKey = 'zhijv.preview.v1'
+
+// A preview belongs to a particular tab and drawing. It never participates
+// in resuming the applied drawing. The server validates every apply again.
+export function readPreview(raw, session, items) {
+  try {
+    const cache = JSON.parse(raw)
+    if (cache?.session !== session || !sameLayout(items, cache.base)) return null
+    const { preview } = cache
+    const validItems = (list) =>
+      Array.isArray(list) &&
+      list.length <= 43 &&
+      list.every(
+        (i) =>
+          i &&
+          typeof i.id === 'string' &&
+          Object.hasOwn(objects, i.key) &&
+          [i.x, i.y, i.angle].every(Number.isInteger),
+      )
+    if (!validItems(preview.items)) return null
+    preview.settings = options(preview.settings)
+    const run = preview.optimization
+    if (run) {
+      if (
+        !Array.isArray(run.alternatives) ||
+        !run.alternatives.length ||
+        !Array.isArray(run.rounds) ||
+        !Array.isArray(run.notes) ||
+        !Array.isArray(run.limits.lockedIds) ||
+        ![...run.limits.lockedIds, ...(run.limits.onlyIds || [])].every((id) =>
+          items.some((i) => i.id === id),
+        ) ||
+        !run.alternatives.every(
+          (p) => p.stats && Array.isArray(p.actions) && Array.isArray(p.checks) && validItems(p.items),
+        )
+      )
+        return null
+    }
+    return preview
+  } catch {
+    return null
+  }
 }

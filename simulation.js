@@ -218,7 +218,7 @@ function stand(grid, position, width) {
   return best
 }
 
-function areaAt([x, y]) {
+export function areaAt([x, y]) {
   return rooms.find(([, l, t, r, b]) => x >= l && x <= r && y >= t && y <= b)?.[0] || '走廊'
 }
 
@@ -287,17 +287,13 @@ function cachedPath(grid, start, end, width) {
   if (!cache.has(key)) cache.set(key, findPath(grid, start, end, width))
   return cache.get(key)
 }
-export function simulate(items, input = {}, grid) {
-  const config = options(input)
-  const { scene, width, from, to } = config
-  const doors = doorStates(items, config.doorAngles)
-  if (!grid || grid.doorKey !== doorKey(doors)) grid = buildGrid(items, doors)
-  const zones = usageZones(items, doors, config.rules)
-  const candidates = gates(items, doors)
+// Cross-check the same grid and A* solver without repeating the cost of
+// door geometry, quality scoring and bottleneck diagnostics for each scene.
+export function solveRoutes(items, { scene, width, from, to, frequencies }, grid) {
   const trips = (scene === 'custom' ? [[from, to, 1]] : scenarios[scene].trips).map(([a, b, n], i) => [
     a,
     b,
-    config.frequencies?.[i] ?? n,
+    frequencies?.[i] ?? n,
   ])
   const anchors = Object.fromEntries(Object.keys(places).map((k) => [k, anchor(items, k)]))
   const profiles = [...new Set([...widths, width])]
@@ -335,6 +331,17 @@ export function simulate(items, input = {}, grid) {
       })
       return { width: w, routes, passed: routes.filter((r) => !r.reason).length }
     })
+  return { anchors, trips, profiles }
+}
+
+export function simulate(items, input = {}, grid) {
+  const config = options(input)
+  const { width } = config
+  const doors = doorStates(items, config.doorAngles)
+  if (!grid || grid.doorKey !== doorKey(doors)) grid = buildGrid(items, doors)
+  const zones = usageZones(items, doors, config.rules)
+  const candidates = gates(items, doors)
+  const { anchors, trips, profiles } = solveRoutes(items, config, grid)
   for (const profile of profiles) {
     profile.routes.forEach((route, i) => {
       const [a, b] = trips[i]

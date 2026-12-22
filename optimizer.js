@@ -3,7 +3,8 @@
 import { change, describe, inspect, objects } from './layout.js'
 import { selectable } from './drawing.js'
 import { usageZones } from './spatial.js'
-import { simulate, options, scenarios } from './simulation.js'
+import { compareRoutes, walkLabel } from './comparison.js'
+import { simulate, options, scenarios, solveRoutes, areaAt } from './simulation.js'
 
 export function constraints(list, input = {}) {
   const { lockedIds = [], onlyIds = null, maxMoveMm = 800, maxItems = 3 } = input
@@ -56,8 +57,9 @@ function diagnose(list, r) {
     t.weight += weight
     return t
   }
+  const roomsUsed = new Set(r.routes.flatMap((route) => route.ends.map(areaAt)))
   for (const issue of inspect(list)) {
-    target(issue.id, 100)
+    if (roomsUsed.has(issue.room)) target(issue.id, 100)
     notes.add(issue.message)
   }
   for (const p of r.profiles) {
@@ -84,7 +86,9 @@ function diagnose(list, r) {
       }
     }
   }
-  for (const z of r.zones) if (z.hits.length) target(z.id, 2)
+  // Usage warnings in unrelated rooms alone are not a reason to move
+  // furniture, e.g. shifting the dining table to improve a night trip.
+  for (const z of r.zones) if (z.hits.length && roomsUsed.has(z.room)) target(z.id, 2)
   // For a fully obstructed route with no reference path, try obstacles close
   // to known endpoints. This remains a heuristic and needs a full path retest.
   for (const route of r.routes.filter((t) => t.reason && !t.pinch && !t.reason.includes('缺少设施'))) {
@@ -148,17 +152,51 @@ function propose(list, t, r, limit) {
   ].filter(Boolean)
 }
 
-// Keep all formerly reachable trips in every tested profile, including the
-// user's custom diameter. A lower distance from losing trips is never a win.
+// The chosen scene keeps its custom frequencies. Other scenes have
+// different routes, so use their own frequencies on the same floor grid.
+function scenariosFor(items, result) {
+  return [result.scene, ...Object.keys(scenarios).filter((s) => s !== 'custom' && s !== result.scene)].map(
+    (scene) => ({
+      scene,
+      profiles:
+        scene === result.scene
+          ? result.profiles
+          : solveRoutes(items, { scene, width: result.width }, result.grid).profiles,
+    }),
+  )
+}
+
+const detourLimit = 5
+export function crossCheck(original, candidate) {
+  const checks = []
+  for (const [i, { scene, profiles }] of original.entries()) {
+    for (const [j, before] of profiles.entries()) {
+      const after = candidate[i].profiles[j]
+      const diff = compareRoutes(before, after)
+      if (
+        diff.lost.length ||
+        Math.round(diff.right * 100) * 100 > Math.round(diff.left * 100) * (100 + detourLimit)
+      )
+        return null
+      checks.push({
+        scene,
+        width: before.width,
+        before: before.passed,
+        after: after.passed,
+        total: before.routes.length,
+        ...diff,
+      })
+    }
+  }
+  return checks
+}
+
 function preserves(base, r) {
   return (
     r.quality.score >= base.quality.score &&
     r.quality.warnings <= base.quality.warnings &&
     r.issues.length <= base.issues.length &&
-    r.doors.every((d, i) => d.angle >= base.doors[i].angle) &&
-    r.profiles.every((p, i) =>
-      p.routes.every((route, j) => !route.reason || base.profiles[i].routes[j].reason),
-    )
+    r.doors.every((d, i) => d.angle >= base.doors[i].angle)
   )
 }
 const pressure = (m) => m.pressure.reduce((n, p) => n + p.trips, 0)
@@ -268,7 +306,9 @@ export function optimize(list, input = {}, limits = {}, progress = () => {}) {
   const seen = new Set(),
     valid = [],
     rounds = []
-  let tested = 0
+  let tested = 0,
+    rejected = 0,
+    baseline
   function evaluate(title, proposals, budget) {
     const before = tested
     for (const actions of proposals) {
@@ -293,18 +333,23 @@ export function optimize(list, input = {}, limits = {}, progress = () => {}) {
         )
       )
         continue
-      const result = simulate(selectable(next), settings)
+      const items = selectable(next)
+      const result = simulate(items, settings)
       tested++
       if (preserves(base, result)) {
-        const stats = metrics(result)
-        valid.push({
-          actions,
-          items: selectable(next),
-          facts: improvements(base, result),
-          stats,
-          remaining: result.routes.filter((t) => t.reason).map((t) => t.name + ' · ' + t.reason),
-          issues: result.issues,
-        })
+        baseline ??= scenariosFor(selectable(list), base)
+        const checks = crossCheck(baseline, scenariosFor(items, result))
+        if (!checks) rejected++
+        else
+          valid.push({
+            actions,
+            items,
+            checks,
+            facts: improvements(base, result),
+            stats: metrics(result),
+            remaining: result.routes.filter((t) => t.reason).map((t) => t.name + ' · ' + t.reason),
+            issues: result.issues,
+          })
       }
       if (tested - before >= budget) break
     }
@@ -381,6 +426,8 @@ export function optimize(list, input = {}, limits = {}, progress = () => {}) {
     notes,
     rounds,
     tested,
+    rejected,
+    detourLimit,
     alternatives,
     limits: { lockedIds, onlyIds, maxMoveMm, maxItems },
   }
@@ -396,7 +443,16 @@ export function recommendation(run) {
       (notes.length ? notes.slice(0, 3).join('，') + '。' : ''),
   ]
   if (run.blocked) return lines.concat(run.blocked).join('\n')
-  if (!tested) return lines.concat('没有符合移动范围和碰撞限制的试摆位置，建议保留当前布局。').join('\n')
+  if (!tested)
+    return lines.concat('本次未找到与目标路线相关且符合限制的试摆位置，建议保留当前布局。').join('\n')
+  if (run.rejected)
+    lines.push(
+      '跨场景复测排除 ' +
+        run.rejected +
+        ' 套新增受阻路线或共同可达行程绕行超过 ' +
+        run.detourLimit +
+        '% 的方案。',
+    )
   if (!best)
     return lines
       .concat('复测 ' + tested + ' 套后，未找到满足约束且有改善的方案，建议保留当前布局。')
@@ -420,6 +476,8 @@ export function recommendation(run) {
       best.reason +
       '。',
   )
+  const active = best.checks.find((c) => c.scene === settings.scene && c.width === settings.width)
+  lines.push(walkLabel(active) + '。日常、夜间和聚餐各档均未新增受阻路线。')
   if (best.remaining.length) lines.push('当前宽度仍受阻的路线有 ' + best.remaining.join('、') + '。')
   if (best.facts.length) lines.push(best.facts.slice(0, 2).join('，') + '。')
   const higher = alternatives.find((a) => a.stats.score > best.stats.score)

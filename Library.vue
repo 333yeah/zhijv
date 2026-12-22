@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { X, Trash2, BookmarkPlus, ArrowRight, Upload, Download, WandSparkles } from '@lucide/vue'
+import { compareRoutes, walkLabel } from './comparison.js'
 import { modes, scenarios, simulate, traffic, options } from './simulation'
 import { archiveKey, recoveryKey, changedIds, project } from './projects'
 import { offset, objects, footprint } from './layout'
@@ -109,6 +110,8 @@ const higher = computed(() =>
 )
 const a = computed(() => simulate(current.value.items, chosenSettings.value))
 const b = computed(() => other.value && simulate(other.value.items, chosenSettings.value))
+const walk = computed(() => b.value && compareRoutes(a.value, b.value))
+const checks = computed(() => selectedTrial.value?.checks || [])
 const columns = computed(() =>
   [current.value, other.value].filter(Boolean).map((p, i) => {
     const result = i ? b.value : a.value
@@ -287,7 +290,42 @@ function pick(side, id) {
         >
       </div>
       <details class="audit">
-        <summary>诊断与复测记录</summary>
+        <summary>
+          诊断与复测记录{{ checks.length ? ' · ' + checks.length + ' 组场景与宽度通过复核' : '' }}
+        </summary>
+        <template v-if="checks.length">
+          <b>{{ selectedTrial.name }} 相对原图</b>
+          <table>
+            <thead>
+              <tr>
+                <th>场景</th>
+                <th>宽度</th>
+                <th>可达路线</th>
+                <th>共同可达</th>
+                <th>累计步行 (m)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="c in checks"
+                :key="c.scene + c.width"
+                :class="{ active: c.width === chosenSettings.width && c.scene === chosenSettings.scene }"
+              >
+                <td>{{ scenarios[c.scene].name }}</td>
+                <td>{{ c.width / 10 }} cm</td>
+                <td>{{ c.before }} → {{ c.after }} / {{ c.total }}</td>
+                <td>{{ c.common }} 次</td>
+                <td>
+                  {{ c.common ? Math.round(c.left * 10) / 10 + ' → ' + Math.round(c.right * 10) / 10 : '—' }}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <div>
+            逐条检查原本可达的路线。任一组新增受阻路线，或共同可达行程的累计步行增加超过
+            {{ run.detourLimit }}%，即排除该方案。本次因此排除 {{ run.rejected }} 套。
+          </div>
+        </template>
         <div v-for="fact in selectedTrial?.facts" class="fact">{{ fact }}</div>
         <div v-for="note in run.notes">· {{ note }}</div>
         <div v-for="round in run.rounds">
@@ -341,6 +379,9 @@ function pick(side, id) {
       <span>评分 {{ delta(b.quality.score - a.quality.score) }}</span
       ><span>可达行程 {{ a.tripsOk }} → {{ b.tripsOk }} 次</span>
       <span>使用受限 {{ a.quality.warnings }} → {{ b.quality.warnings }} 处</span>
+      <span>{{ walkLabel(walk) }}</span>
+      <div class="gain" v-if="walk.gained.length">恢复通行 · {{ walk.gained.join('、') }}</div>
+      <div class="loss" v-if="walk.lost.length">新增受阻 · {{ walk.lost.join('、') }}</div>
       <div>{{ diff.join('，') || '两份布局相同' }}</div>
     </div>
     <div class="plan-columns">
@@ -395,7 +436,7 @@ function pick(side, id) {
         <div class="metric">
           <span>可达路线 {{ r.passed }} / {{ r.routes.length }}</span
           ><span>可达行程 {{ r.tripsOk }} / {{ r.total }}</span
-          ><span>{{ r.meters }} m</span>
+          ><span v-if="!other">累计 {{ r.meters }} m</span>
         </div>
         <div class="metric" style="flex-wrap: wrap">
           <span v-for="profile in r.profiles"
@@ -441,7 +482,10 @@ function pick(side, id) {
     </div>
     <p>
       <span v-if="view === 'layout' && other">橙色标出左侧差异，绿色标出右侧差异。</span>
-      {{ other ? '累计步行仅统计可达行程。' : '可加载智居项目 JSON 或本站导出的 .opencalque 图纸。'
+      {{
+        other
+          ? '步行距离仅比较两侧均可达的行程，按次数累计。'
+          : '可加载智居项目 JSON 或本站导出的 .opencalque 图纸。'
       }}{{ view === 'heat' ? '两侧使用固定 0–' + chosenSettings.heatLimit + ' 次色阶。' : '' }}应用后可撤销。
     </p>
   </dialog>
@@ -524,6 +568,30 @@ select {
 .delta div {
   width: 100%;
   color: #515675;
+}
+.delta .gain {
+  color: #08745b;
+}
+.delta .loss {
+  color: #b43e21;
+}
+.audit table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: clamp(10px, 2.75vw, 12px);
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+  margin: 6px 0;
+}
+.audit th,
+.audit td {
+  border-bottom: 1px solid var(--line);
+  padding: 3px clamp(1px, 0.6vw, 8px);
+}
+.audit tr.active {
+  color: #463bad;
+  background: #f3f2ff;
+  font-weight: 600;
 }
 .plan-columns {
   display: grid;

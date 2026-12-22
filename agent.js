@@ -1,3 +1,4 @@
+import { compareRoutes, walkLabel } from './comparison.js'
 import { constraints, recommendation } from './optimizer.js'
 import { runSearch } from './search-worker.js'
 import { doorSpecs } from './spatial.js'
@@ -169,6 +170,7 @@ function trialReport(log, actions, before, after) {
       after.total +
       ' 次）。',
   )
+  lines.push(walkLabel(compareRoutes(before, after)) + '。')
   const changed = after.routes.filter((r, i) => !!r.reason !== !!before.routes[i].reason)
   for (const r of changed.slice(0, 3)) {
     const old = before.routes[after.routes.indexOf(r)]
@@ -199,6 +201,7 @@ async function search(list, settings, args, emit, local = false) {
     tool,
     step: best ? '已筛选 ' + run.alternatives.length + ' 套方案，等待确认' : '保留原布局',
     preview,
+    clearPreview: !best,
     actions: best?.actions,
     analysis: best ? undefined : { mode: 'simulation', settings: { ...settings, view: 'stress' } },
   })

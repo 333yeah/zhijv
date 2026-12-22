@@ -3,7 +3,7 @@ import test from 'node:test'
 import { once } from 'node:events'
 import { server } from './server.js'
 import { initial, selectable, exportPlan, house, fixed } from './drawing.js'
-import { project, changedIds } from './projects.js'
+import { project, changedIds, readPreview } from './projects.js'
 import { readProject } from './import.js'
 import { change } from './layout.js'
 import { options, simulate, traffic } from './simulation.js'
@@ -111,9 +111,36 @@ test('manual edits, imports, confirmation and undo are atomic in the HTTP sessio
   const trial = await send('import', { document: project(edited, settings) })
   assert.deepEqual(trial.items, edited)
   assert.deepEqual((await send('state')).items, manual.items)
-  const applied = await send('apply', { items: trial.items.filter((i) => !i.fixed) })
+  // An older tab still holding the original plan cannot overwrite the latest edit.
+  const conflict = await send('apply', { resume: initial, items: next }, 409)
+  assert.match(conflict.error, /刷新/)
+  await send('undo', { resume: initial }, 409)
+  assert.deepEqual((await send('state')).items, manual.items)
+  const applied = await send('apply', {
+    resume: manual.items.filter((i) => !i.fixed),
+    items: trial.items.filter((i) => !i.fixed),
+  })
   assert.deepEqual(applied.previous, manual.items)
   assert.deepEqual(applied.items, edited)
   assert.deepEqual((await send('undo')).items, manual.items)
   assert.deepEqual((await send('undo')).items, original)
+})
+
+test('restore only a matching candidate, never substitute the preview for the applied plan', () => {
+  const session = crypto.randomUUID()
+  const preview = { items: edited, settings }
+  const write = (data) => JSON.stringify({ session, base: original, preview: data })
+  const cached = write(preview)
+  assert.deepEqual(readPreview(cached, session, original), preview)
+  assert.equal(readPreview(cached, session, edited), null)
+  assert.equal(readPreview(cached, crypto.randomUUID(), original), null)
+  for (const raw of [
+    '{',
+    null,
+    write({ items: [{}] }),
+    write({ ...preview, settings: { width: 1 } }),
+    write({ ...preview, optimization: {} }),
+  ]) {
+    assert.equal(readPreview(raw, session, original), null)
+  }
 })

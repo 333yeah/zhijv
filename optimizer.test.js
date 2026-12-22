@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { initial, selectable, restorePlan } from './drawing.js'
 import { change, describe } from './layout.js'
 import { options, simulate } from './simulation.js'
-import { optimize, recommendation, constraints } from './optimizer.js'
+import { optimize, recommendation, constraints, crossCheck } from './optimizer.js'
+import { compareRoutes, walkLabel } from './comparison.js'
 import { chat } from './agent.js'
 
 const table = initial.find((o) => o.key === 'dining')
@@ -29,6 +30,11 @@ test('autonomous search ranks distinct verified layouts and never edits the sour
     assert.deepEqual(row.items, selectable(restorePlan(next)))
     for (const [i, o] of next.entries()) assert.equal(describe(o).room, describe(initial[i]).room)
     const r = simulate(row.items, run.settings)
+    assert.equal(row.checks.length, 9)
+    assert.deepEqual([...new Set(row.checks.map((c) => c.scene))], ['daily', 'night', 'party'])
+    assert.ok(
+      row.checks.every((c) => !c.lost.length && c.after >= c.before && c.right <= c.left * 1.05 + 1e-8),
+    )
     assert.equal(row.stats.score, r.quality.score)
     assert.equal(row.stats.trips, r.tripsOk)
     assert.ok(r.quality.score >= base.quality.score)
@@ -40,6 +46,11 @@ test('autonomous search ranks distinct verified layouts and never edits the sour
     }
   }
   const winner = run.alternatives[0]
+  const daily = winner.checks.find((c) => c.scene === 'daily' && c.width === 650)
+  assert.equal(daily.common, 32)
+  assert.equal(daily.gained.length, 2)
+  assert.equal(daily.total, 8)
+  assert.ok(walkLabel(daily).includes('217.2 → 216.9'))
   assert.ok(winner.stats.issues < run.original.issues)
   assert.deepEqual(
     winner.stats.pressure.map((p) => p.passed),
@@ -80,6 +91,11 @@ test('the model can scope search to a single movable item in a changed layout, w
   assert.deepEqual(preview.settings, context)
   assert.ok(preview.optimization.alternatives.length >= 1)
   for (const row of preview.optimization.alternatives) {
+    assert.equal(
+      row.checks.find((c) => c.scene === 'daily' && c.width === 650).common,
+      preview.optimization.original.trips,
+    )
+    assert.equal(row.checks.find((c) => c.scene === 'night' && c.width === 500).common, 8)
     assert.equal(row.actions.length, 1)
     assert.equal(row.actions[0].id, table.id)
     assert.ok(row.moveMm <= 250)
@@ -119,4 +135,59 @@ test('do not loosen invalid furniture locks or distance bounds', () => {
   ]) {
     assert.throws(() => constraints(initial, params))
   }
+})
+
+test('night optimization fixes the bedroom door without moving the unrelated dining table', () => {
+  const night = optimize(initial, { scene: 'night', width: 500 })
+  assert.deepEqual(
+    night.alternatives[0].actions.map((a) => a.id),
+    [desk.id],
+  )
+  const daily = night.alternatives[0].checks.find((c) => c.scene === 'daily' && c.width === 500)
+  assert.equal(daily.left, daily.right)
+  assert.ok(night.alternatives.every((row) => row.actions.every((a) => a.id !== table.id)))
+})
+
+test('cross-check rejects an offsetting route loss or >5% weighted detour even in another scene', () => {
+  const profile = (first, second) => ({
+    width: 705,
+    passed: [first, second].filter(Boolean).length,
+    routes: [first, second].map((meters, i) => ({
+      name: 'route-' + i,
+      count: i + 2,
+      meters,
+      reason: meters ? '' : '受阻',
+    })),
+  })
+  const scenes = (a, b) => [
+    { scene: 'custom', profiles: [profile(1, 1)] },
+    { scene: 'party', profiles: [profile(a, b)] },
+  ]
+  const base = scenes(10, null)
+  assert.equal(crossCheck(base, scenes(null, 1)), null)
+  assert.equal(crossCheck(base, scenes(10.51, 1)), null)
+  const pass = crossCheck(base, scenes(10.5, 22)).at(-1)
+  assert.equal(pass.width, 705)
+  assert.deepEqual([pass.left, pass.right, pass.common], [20, 21, 2])
+  assert.deepEqual(pass.gained, ['route-1'])
+  const swapped = compareRoutes(profile(1, null), profile(null, 1))
+  assert.deepEqual(swapped.lost, ['route-0'])
+  assert.deepEqual(swapped.gained, ['route-1'])
+  assert.match(walkLabel(swapped), /无法比较/)
+})
+
+test('custom route and custom width augment the built-in checks without sharing their frequency', () => {
+  const run = optimize(
+    initial,
+    { scene: 'custom', from: 'table', to: 'kitchen', width: 705, frequencies: [19] },
+    { onlyIds: [table.id], maxItems: 1 },
+  )
+  const best = run.alternatives[0]
+  assert.equal(best.stats.trips, 19)
+  assert.equal(best.checks.length, 16)
+  const check = (scene, width) => best.checks.find((c) => c.scene === scene && c.width === width)
+  assert.equal(check('custom', 500).common, 19)
+  assert.equal(check('daily', 500).common, 48)
+  assert.deepEqual(check('custom', 705).gained, ['餐桌 → 厨房'])
+  assert.match(recommendation(run), /无法比较步行距离/)
 })

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { extname } from 'node:path'
 import { initial, exportPlan, selectable, restorePlan } from './drawing.js'
 import { change } from './layout.js'
+import { sameLayout } from './projects.js'
 import { readProject } from './import.js'
 import { chat } from './agent.js'
 
@@ -85,6 +86,10 @@ export const server = createServer(async (req, res) => {
   const s = sessions.get(key)
   s.time = Date.now()
   if (s.busy) return fail(409, '请等待当前调整完成')
+  // A duplicated tab can share a session ID with an older view. Compare
+  // before any work, while this session is idle. /state refreshes the view.
+  if (path !== '/state' && path !== '/import' && data.resume != null && !sameLayout(s.list, data.resume))
+    return fail(409, '图纸已在其他页面更改，请刷新后再操作。')
   if (path === '/export') {
     try {
       return res.end(exportPlan(s.list))

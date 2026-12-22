@@ -21,11 +21,11 @@ import {
   Box,
 } from '@lucide/vue'
 import Furniture from './Furniture.vue'
-import { recoveryKey, changedIds } from './projects'
+import { recoveryKey, changedIds, previewKey, readPreview } from './projects'
 import Library from './Library.vue'
 import Plan from './Plan.vue'
 import SimulationPanel from './SimulationPanel.vue'
-import { buildGrid, options, simulate } from './simulation'
+import { buildGrid, options, simulate, scenarios } from './simulation'
 import { doorStates } from './spatial'
 import { objects } from './layout'
 const session = (sessionStorage.zhijv ||= crypto.randomUUID())
@@ -108,15 +108,29 @@ const settings = ref(restoreSettings()),
   motion = ref(!matchMedia('(prefers-reduced-motion: reduce)').matches)
 const library = ref(false),
   preview = ref(null)
+function setPreview(trial) {
+  preview.value = trial
+  try {
+    sessionStorage.removeItem(previewKey)
+    if (trial) {
+      sessionStorage.setItem(
+        previewKey,
+        JSON.stringify({ session, base: layout.value.items, preview: trial }),
+      )
+    }
+  } catch {
+    error.value = '浏览器无法保存候选，请在刷新前保存所选方案。'
+  }
+}
 function discard() {
-  preview.value = null
+  setPreview(null)
   library.value = false
 }
 async function apply(items, savedSettings) {
   const ok = await action('apply', { items: items.filter((i) => !i.fixed) })
   if (ok) {
     if (savedSettings) configure(savedSettings)
-    discard()
+    library.value = false
     showSimulation(true)
     backup()
   }
@@ -159,8 +173,7 @@ async function scroll() {
   thread.value.scrollTop = thread.value.scrollHeight
 }
 async function request(path, data = {}) {
-  // Rehydrate a tab after an idle server session expires. The server ignores
-  // this snapshot for live sessions and validates it before first use.
+  // The server restores an expired session or checks for a stale tab.
   const resume = layout.value.items.length
     ? layout.value.items.filter((i) => !i.fixed)
     : JSON.parse(sessionStorage.zhijvDrawing || 'null')
@@ -192,7 +205,11 @@ async function action(path, data = {}) {
       sessionStorage.zhijvDrawing = JSON.stringify(layout.value.items.filter((i) => !i.fixed))
       if (path === 'reset') configure(options())
       placing.value = ''
-      preview.value = null
+      setPreview(
+        path === 'state'
+          ? readPreview(sessionStorage.getItem(previewKey), session, layout.value.items)
+          : null,
+      )
       analysis.value = null
       focus.value = -1
       selected.value = ''
@@ -211,7 +228,6 @@ async function action(path, data = {}) {
 async function send(text) {
   if (!text.trim() || busy.value) return
   busy.value = true
-  preview.value = null
   pending.value = text
   draft.value = ''
   steps.value = []
@@ -232,18 +248,17 @@ async function send(text) {
         const event = JSON.parse(line)
         if (event.error) throw Error(event.error)
         if (event.items) {
-          const trial = steps.value.findLast((s) => s.preview)?.preview
+          const proposal = steps.value.findLast((s) => s.preview || s.clearPreview)
+          const trial = proposal?.preview
           const output = trial ? null : steps.value.findLast((s) => s.analysis)?.analysis
           if (output?.mode === 'simulation') {
             configure(output.settings)
             showSimulation(true, false)
           } else if (output) showSimulation(false)
           analysis.value = output?.mode === 'simulation' ? null : output || null
-          if (trial) {
-            preview.value = trial
-            openLibrary()
-          }
           layout.value = event
+          if (proposal) setPreview(trial || null)
+          if (trial) openLibrary()
 
           pending.value = ''
           selected.value = ''
@@ -409,8 +424,9 @@ onMounted(() => action('state'))
             {{
               preview.optimization
                 ? '查看 ' + preview.optimization.alternatives.length + ' 套通行优化方案'
-                : '试摆已就绪 · 方案对比'
+                : '查看 AI 试摆'
             }}
+            · {{ scenarios[preview.settings.scene].name }} {{ preview.settings.width / 10 }} cm
             <ArrowUpRight />
           </button>
           <div class="field">
