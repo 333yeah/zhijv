@@ -1,6 +1,11 @@
 <script setup>
+import FlowLayer from './FlowLayer.vue'
+import { modes, scenarios } from './simulation'
 import { ref, computed, onMounted, watch } from 'vue'
 import {
+  Route,
+  Flame,
+  Activity,
   Minus,
   Plus,
   Maximize,
@@ -24,8 +29,8 @@ import {
   localParts,
   wallNames,
 } from './layout'
-const props = defineProps(['items', 'selected', 'changed', 'analysis'])
-const emit = defineEmits(['select', 'error'])
+const props = defineProps(['items', 'selected', 'changed', 'analysis', 'simulation', 'focus', 'motion'])
+const emit = defineEmits(['select', 'error', 'configure', 'panel'])
 const paths = ref(null),
   labels = ref(true),
   zoom = ref(100),
@@ -82,7 +87,17 @@ watch(
     if (a) setMode(a.mode, a.id, a.target)
   },
 )
+watch(
+  () => !!props.simulation,
+  (active) => {
+    if (active) {
+      setMode('')
+      scale(100)
+    }
+  },
+)
 function pick(id) {
+  if (props.simulation) return
   if (mode.value !== 'distance') {
     emit('select', id)
     return
@@ -134,28 +149,42 @@ function finish(e) {
 }
 </script>
 <template>
-  <section class="canvas" :class="{ analyzing: mode }" @keydown.esc="setMode('')">
-    <div class="legend"><span class="floor">1F</span> 平面布局 <i /> {{ items.length }} 件家具及设施</div>
-    <div class="tags">
-      <button
-        title="测量距离"
-        :aria-pressed="mode === 'distance'"
-        @click="setMode(mode === 'distance' ? '' : 'distance', selected)"
-      >
-        <Ruler />测距
-      </button>
-      <button
-        title="全屋碰撞检测"
-        :aria-pressed="mode === 'check'"
-        @click="setMode(mode === 'check' ? '' : 'check')"
-      >
-        <ScanLine />碰撞检测<span v-if="issues.length">{{ issues.length }}</span>
-      </button>
-      <i />
-      <button title="显示房间名称" :class="{ on: labels }" @click="labels = !labels" :aria-pressed="labels">
-        <Tags /><b>房间名称</b>
-      </button>
-    </div>
+  <section class="canvas" :class="{ analyzing: mode, simulating: simulation }" @keydown.esc="setMode('')">
+    <template v-if="simulation">
+      <div class="flow-tabs">
+        <button
+          v-for="(label, k) in modes"
+          :key="k"
+          :aria-pressed="simulation.view === k"
+          @click="emit('configure', { view: k })"
+        >
+          <component :is="{ routes: Route, heat: Flame, stress: Activity }[k]" />{{ label }}
+        </button>
+      </div>
+    </template>
+    <template v-else>
+      <div class="legend"><span class="floor">1F</span> 平面布局 <i /> {{ items.length }} 件家具及设施</div>
+      <div class="tags">
+        <button
+          title="测量距离"
+          :aria-pressed="mode === 'distance'"
+          @click="setMode(mode === 'distance' ? '' : 'distance', selected)"
+        >
+          <Ruler />测距
+        </button>
+        <button
+          title="全屋碰撞检测"
+          :aria-pressed="mode === 'check'"
+          @click="setMode(mode === 'check' ? '' : 'check')"
+        >
+          <ScanLine />碰撞检测<span v-if="issues.length">{{ issues.length }}</span>
+        </button>
+        <i />
+        <button title="显示房间名称" :class="{ on: labels }" @click="labels = !labels" :aria-pressed="labels">
+          <Tags /><b>房间名称</b>
+        </button>
+      </div>
+    </template>
     <div
       class="drawing"
       @wheel.prevent="scale(zoom + Math.sign(-$event.deltaY) * 10)"
@@ -240,6 +269,7 @@ function finish(e) {
             pointer-events="none"
           />
         </g>
+        <FlowLayer v-if="simulation" :result="simulation" :focus="focus" :motion="motion" />
         <g v-if="labels" class="room">
           <text v-for="[name, x, y] in names" :key="name" :x="x" :y="y" dy=".34em">{{ name }}</text>
         </g>
@@ -274,7 +304,19 @@ function finish(e) {
         </g>
       </svg>
     </div>
-    <div v-if="mode" class="results" role="status">
+    <div v-if="simulation" class="flow-key">
+      <button @click="emit('panel')">
+        {{ scenarios[simulation.scene].name }} · {{ simulation.width / 10 }} cm
+      </button>
+      <span v-if="simulation.view === 'heat'" class="heat-key">低频 <b /> 高频</span>
+      <span v-else-if="simulation.view === 'stress'" class="stress-key"
+        ><i />入户可达<i />偏窄<i />不连通</span
+      >
+      <span v-else
+        >{{ simulation.passed }} / {{ simulation.routes.length }} 条可达 · {{ simulation.meters }} m</span
+      >
+    </div>
+    <div v-else-if="mode" class="results" role="status">
       <template v-if="mode === 'check'">
         <CircleAlert v-if="issues.length" class="alert" /><CircleCheck v-else />
         <div class="report">
