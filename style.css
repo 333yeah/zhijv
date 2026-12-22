@@ -626,3 +626,182 @@ pre {
     font-size: 16px;
   }
 }
+
+.tags,
+.results {
+  display: flex;
+  align-items: center;
+}
+.tags {
+  padding: 3px;
+}
+.tags button {
+  height: 100%;
+  padding: 0 10px;
+  gap: 6px;
+  font-size: 13px;
+}
+.tags b {
+  font-weight: 500;
+}
+.tags button[aria-pressed='true']:not([title='显示房间名称']) {
+  background: #eeecff;
+  color: var(--purple);
+}
+.tags span {
+  font: bold 11px/18px Arial;
+  width: 18px;
+  border-radius: 50%;
+  background: #fff0e1;
+  color: #b54b08;
+}
+.tags i {
+  margin: 0 3px;
+}
+.analysis-layer {
+  pointer-events: none;
+  color: #5540df;
+}
+.analysis-layer.danger {
+  color: #db4e23;
+}
+.analysis-layer polygon {
+  stroke: currentColor;
+  stroke-width: 38;
+  fill: currentColor;
+  fill-opacity: 0.18;
+}
+.distance-line line {
+  stroke: currentColor;
+  stroke-width: 40;
+}
+.distance-line circle {
+  fill: currentColor;
+  stroke: white;
+  stroke-width: 22;
+}
+.distance-line rect {
+  fill: currentColor;
+}
+.distance-line text {
+  fill: white;
+  font: 600 218px Arial;
+}
+.analyzing .drawing {
+  bottom: 30px;
+}
+.analyzing .drawing > svg {
+  height: calc(100% - 158px);
+}
+.results {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 96%;
+  gap: 12px;
+  padding: 10px 12px 10px 18px;
+  background: white;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  box-shadow: 0 6px 22px #35345410;
+  color: #383d50;
+  font-size: 13px;
+}
+.report {
+  max-height: 72px;
+  overflow: auto;
+}
+.report strong {
+  font-size: 14px;
+}
+.report b,
+.results > .lucide {
+  color: var(--purple);
+}
+.results .alert {
+  color: #c34e1c;
+}
+.results button {
+  padding: 6px;
+}
+.results select {
+  background: #f6f6fb;
+  border: 1px solid var(--line);
+  padding: 6px;
+  border-radius: 7px;
+  color: inherit;
+  font: inherit;
+}
+@media (max-width: 1350px) {
+  .tags b {
+    display: none;
+  }
+}
+@media (max-width: 970px) {
+  .legend {
+    left: 8px;
+  }
+  .tags {
+    right: 8px;
+  }
+  .tags button {
+    padding: 0 6px;
+  }
+}
+@media (max-width: 800px) {
+  .tags {
+    right: 5px;
+    transform-origin: right center;
+  }
+  .legend {
+    left: 5px;
+    transform-origin: left center;
+  }
+  .analyzing .drawing {
+    bottom: 22px;
+  }
+  .analyzing .drawing > svg {
+    height: calc(100% - 106px);
+  }
+  .results {
+    bottom: 5px;
+    gap: 4px;
+    padding: 7px;
+    font-size: 11px;
+  }
+  .report strong {
+    font-size: 12px;
+  }
+  .results > .lucide {
+    display: none;
+  }
+  .results select {
+    max-width: 80px;
+    padding: 4px 2px;
+  }
+  .results button {
+    padding: 4px;
+  }
+}
+@media (max-width: 380px) {
+  .legend {
+    display: none;
+  }
+}
+.preflight {
+  font-size: 12px;
+  padding: 5px 9px;
+  background: #f3f4f7;
+  color: #565b70;
+  margin-right: auto;
+}
+.preflight[aria-pressed='true'] {
+  background: #eeebff;
+  color: var(--purple);
+}
+.preflight .lucide {
+  width: 14px;
+  height: 14px;
+}

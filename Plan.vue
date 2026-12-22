@@ -1,14 +1,97 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
-import { Minus, Plus, Maximize, Tags, MousePointer2, X, Scan } from '@lucide/vue'
-import { catalog, offset, describe } from './layout'
-const props = defineProps(['items', 'selected', 'changed'])
+import { ref, computed, onMounted, watch } from 'vue'
+import {
+  Minus,
+  Plus,
+  Maximize,
+  Tags,
+  MousePointer2,
+  X,
+  Scan,
+  Ruler,
+  ScanLine,
+  CircleAlert,
+  CircleCheck,
+} from '@lucide/vue'
+import {
+  catalog,
+  offset,
+  describe,
+  measure,
+  inspect,
+  fixtures,
+  footprint,
+  localParts,
+  wallNames,
+} from './layout'
+const props = defineProps(['items', 'selected', 'changed', 'analysis'])
 const emit = defineEmits(['select', 'error'])
 const paths = ref(null),
   labels = ref(true),
   zoom = ref(100),
   pan = ref([0, 0])
 const current = computed(() => props.items.find((i) => i.id === props.selected))
+const mode = ref(''),
+  first = ref(''),
+  second = ref('')
+const issues = computed(() => inspect(props.items))
+const item = (id) => props.items.find((i) => i.id === id)
+const measured = computed(() =>
+  mode.value === 'distance' && item(first.value) && second.value
+    ? measure(props.items, first.value, second.value)
+    : null,
+)
+const marked = computed(() => {
+  const ids =
+    mode.value === 'check'
+      ? issues.value.flatMap((i) => [i.id, i.target])
+      : mode.value === 'distance'
+        ? [first.value, second.value]
+        : []
+  return [...new Set(ids)].flatMap((id) => {
+    const obj = item(id)
+    return obj ? footprint(obj) : fixtures.find((f) => f.name === id)?.parts || []
+  })
+})
+function setMode(next, id = '', target = '') {
+  mode.value = next
+  first.value = id
+  second.value = target
+  if (next) {
+    scale(100)
+    emit('select', '')
+  }
+}
+watch(
+  () => props.items,
+  () => {
+    if (
+      mode.value === 'distance' &&
+      (!item(first.value) ||
+        (second.value &&
+          !item(second.value) &&
+          !Object.hasOwn(wallNames, second.value) &&
+          !fixtures.some((f) => f.name === second.value)))
+    )
+      setMode('distance')
+  },
+)
+watch(
+  () => props.analysis,
+  (a) => {
+    if (a) setMode(a.mode, a.id, a.target)
+  },
+)
+function pick(id) {
+  if (mode.value !== 'distance') {
+    emit('select', id)
+    return
+  }
+  if (!first.value || second.value || first.value === id || !id) {
+    first.value = id
+    second.value = ''
+  } else second.value = id
+}
 const names = [
   ['主卧', 1940, 2820],
   ['卫生间', 5100, 2260],
@@ -46,16 +129,33 @@ function move(e) {
 }
 function finish(e) {
   if (!drag || Math.hypot(e.clientX - drag[0], e.clientY - drag[1]) < 4)
-    emit('select', drag?.[4] || e.target.closest('[data-id]')?.dataset.id || '')
+    pick(drag?.[4] || e.target.closest('[data-id]')?.dataset.id || '')
   drag = null
 }
 </script>
 <template>
-  <section class="canvas">
+  <section class="canvas" :class="{ analyzing: mode }" @keydown.esc="setMode('')">
     <div class="legend"><span class="floor">1F</span> 平面布局 <i /> {{ items.length }} 件家具</div>
-    <button class="tags" :class="{ on: labels }" @click="labels = !labels" :aria-pressed="labels">
-      <Tags />房间名称
-    </button>
+    <div class="tags">
+      <button
+        title="测量距离"
+        :aria-pressed="mode === 'distance'"
+        @click="setMode(mode === 'distance' ? '' : 'distance', selected)"
+      >
+        <Ruler />测距
+      </button>
+      <button
+        title="全屋碰撞检测"
+        :aria-pressed="mode === 'check'"
+        @click="setMode(mode === 'check' ? '' : 'check')"
+      >
+        <ScanLine />碰撞检测<span v-if="issues.length">{{ issues.length }}</span>
+      </button>
+      <i />
+      <button title="显示房间名称" :class="{ on: labels }" @click="labels = !labels" :aria-pressed="labels">
+        <Tags /><b>房间名称</b>
+      </button>
+    </div>
     <div
       class="drawing"
       @wheel.prevent="scale(zoom + Math.sign(-$event.deltaY) * 10)"
@@ -108,15 +208,14 @@ function finish(e) {
           :key="i.id"
           :data-id="i.id"
           class="piece"
-          :class="[i.key, { chosen: selected === i.id, recent: changed.includes(i.id) }]"
+          :class="[i.key, { chosen: !mode && selected === i.id, recent: !mode && changed.includes(i.id) }]"
           :style="{ transform: 'translate(' + i.x + 'px,' + i.y + 'px) rotate(' + i.angle + 'deg)' }"
         >
           <title>{{ catalog[i.key][0] }}</title>
-          <rect
-            :x="-catalog[i.key][2] / 2"
-            :y="-catalog[i.key][3] / 2"
-            :width="catalog[i.key][2]"
-            :height="catalog[i.key][3]"
+          <polygon
+            v-for="(poly, k) in localParts(i.key)"
+            :key="k"
+            :points="poly.flat().join(' ')"
             fill="transparent"
           />
           <g
@@ -129,13 +228,12 @@ function finish(e) {
             "
             v-html="paths[i.key]"
           />
-          <rect
+          <polygon
+            v-for="(poly, k) in localParts(i.key)"
+            :key="'o' + k"
             class="outline"
-            :x="-catalog[i.key][2] / 2 - 35"
-            :y="-catalog[i.key][3] / 2 - 35"
-            :width="catalog[i.key][2] + 70"
-            :height="catalog[i.key][3] + 70"
-            rx="70"
+            :points="poly.flat().join(' ')"
+            pointer-events="none"
           />
         </g>
         <g v-if="labels" class="room">
@@ -146,21 +244,80 @@ function finish(e) {
           <path d="M0 -220L-178 334L0 194L178 334Z" fill="#394554" />
           <path d="M0 -158L0 161L132 267Z" fill="white" />
         </g>
+        <g class="analysis-layer" :class="{ danger: mode === 'check' || measured?.collision }">
+          <polygon v-for="(poly, index) in marked" :key="index" :points="poly.flat().join(' ')" />
+          <g v-if="measured?.from" class="distance-line">
+            <line :x1="measured.from[0]" :y1="measured.from[1]" :x2="measured.to[0]" :y2="measured.to[1]" />
+            <circle v-for="p in [measured.from, measured.to]" :cx="p[0]" :cy="p[1]" r="75" />
+            <g
+              :transform="
+                'translate(' +
+                (measured.from[0] + measured.to[0]) / 2 +
+                ' ' +
+                ((measured.from[1] + measured.to[1]) / 2 - 380) +
+                ')'
+              "
+            >
+              <rect x="-830" y="-190" width="1660" height="380" rx="95" />
+              <text dy=".34em">{{ measured.mm }} mm</text>
+            </g>
+          </g>
+        </g>
       </svg>
     </div>
-    <div class="toolbar">
-      <button title="缩小" @click="scale(zoom - 10)"><Minus /></button>
-      <button title="恢复比例" @click="scale(100)">{{ zoom }}%</button>
-      <button title="放大" @click="scale(zoom + 10)"><Plus /></button><i />
-      <button title="适合画布" @click="scale(100)"><Maximize /></button>
+    <div v-if="mode" class="results" role="status">
+      <template v-if="mode === 'check'">
+        <CircleAlert v-if="issues.length" class="alert" /><CircleCheck v-else />
+        <div class="report">
+          <strong>{{ issues.length ? '发现 ' + issues.length + ' 处冲突' : '未发现碰撞' }}</strong>
+          <div v-for="issue in issues" :key="issue.id + issue.target">
+            {{ issue.room }} · {{ issue.message }}
+          </div>
+          <small v-if="!issues.length">已检查家具、房间边界、柜体与开门范围</small>
+        </div>
+      </template>
+      <template v-else>
+        <Ruler />
+        <div v-if="measured" class="report">
+          <strong>{{ measured.name }} → {{ measured.label }}</strong>
+          <div>
+            净距 <b>{{ measured.mm }} mm</b> <span v-if="measured.collision" class="alert">重叠</span>
+            <span v-if="measured.centerMm != null"> · 中心距 {{ measured.centerMm }} mm</span>
+          </div>
+        </div>
+        <div class="report" v-else-if="item(first)">
+          <strong>{{ catalog[item(first).key][0] }}</strong>
+          <div>再点一件家具，或选择墙面</div>
+        </div>
+        <span v-else>依次点击两件家具，测量边缘净距</span>
+        <select
+          v-if="first"
+          aria-label="测量到墙面"
+          :value="Object.hasOwn(wallNames, second) ? second : ''"
+          @change="second = $event.target.value"
+        >
+          <option value="" disabled>量到墙面</option>
+          <option v-for="(name, key) in wallNames" :key="key" :value="key">{{ name }}</option>
+        </select>
+        <button v-if="measured" @click="setMode('distance')" title="重新测量"><Scan /></button>
+      </template>
+      <button title="关闭分析" @click="setMode('')"><X /></button>
     </div>
-    <div class="selected" v-if="current">
-      <Scan />{{ describe(current).room }} · {{ catalog[current.key][0] }} <small>{{ current.angle }}°</small
-      ><button @click="emit('select', '')" title="取消选择"><X /></button>
-    </div>
-    <span class="hint" v-else
-      ><MousePointer2 />{{ zoom > 100 ? '拖动画布平移' : '点击家具可指定调整对象' }}</span
-    >
-    <small class="unit">单位 mm</small>
+    <template v-else>
+      <div class="toolbar">
+        <button title="缩小" @click="scale(zoom - 10)"><Minus /></button>
+        <button title="恢复比例" @click="scale(100)">{{ zoom }}%</button>
+        <button title="放大" @click="scale(zoom + 10)"><Plus /></button><i />
+        <button title="适合画布" @click="scale(100)"><Maximize /></button>
+      </div>
+      <div class="selected" v-if="current">
+        <Scan />{{ describe(current).room }} · {{ catalog[current.key][0] }}
+        <small>{{ current.angle }}°</small><button @click="emit('select', '')" title="取消选择"><X /></button>
+      </div>
+      <span class="hint" v-else
+        ><MousePointer2 />{{ zoom > 100 ? '拖动画布平移' : '点击家具可指定调整对象' }}</span
+      >
+      <small class="unit">单位 mm</small>
+    </template>
   </section>
 </template>

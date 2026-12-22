@@ -9,6 +9,7 @@ import {
   Sparkles,
   Sofa,
   RotateCw,
+  Ruler,
   Table2,
   Check,
   LoaderCircle,
@@ -28,7 +29,10 @@ const draft = ref(''),
   steps = ref([]),
   thread = ref(),
   confirmReset = ref(false)
+const analysis = ref(null),
+  readOnly = ref(false)
 const samples = [
+  [Ruler, '量一下沙发和餐桌的净距'],
   [Sofa, '把客厅沙发向右移动 50 厘米'],
   [RotateCw, '将餐桌顺时针旋转 90 度'],
   [Table2, '在沙发前面加一张茶几'],
@@ -52,6 +56,7 @@ async function action(path) {
   busy.value = true
   error.value = ''
   confirmReset.value = false
+  if (path === 'reset') readOnly.value = false
   try {
     const r = await request(path)
     if (path === 'export') {
@@ -83,7 +88,7 @@ async function send(text) {
   changed.value = []
   scroll()
   try {
-    const r = await request('chat', { text, selected: selected.value })
+    const r = await request('chat', { text, selected: selected.value, readOnly: readOnly.value })
     let buffer = ''
     for await (const part of r.body.pipeThrough(new TextDecoderStream())) {
       const lines = (buffer + part).split('\n')
@@ -92,6 +97,7 @@ async function send(text) {
         const event = JSON.parse(line)
         if (event.error) throw Error(event.error)
         if (event.items) {
+          analysis.value = event.log.length ? null : steps.value.findLast((s) => s.analysis)?.analysis || null
           layout.value = event
           changed.value = event.log.map((i) => i.id)
           pending.value = ''
@@ -142,6 +148,7 @@ onMounted(() => action('state'))
   <main>
     <Plan
       :items="layout.items"
+      :analysis="analysis"
       :selected="selected"
       :changed="changed"
       @select="selected = $event"
@@ -174,7 +181,16 @@ onMounted(() => action('state'))
             </div>
           </details>
           <div :class="m.role">
-            <Sparkles v-if="m.role === 'assistant'" /><span>{{ m.content }}</span>
+            <template v-if="m.role === 'assistant'">
+              <Sparkles />
+              <span
+                ><template v-for="(part, k) in m.content.split(/\*\*([^*]+)\*\*/g)" :key="k"
+                  ><strong v-if="k % 2">{{ part }}</strong
+                  ><template v-else>{{ part }}</template></template
+                ></span
+              >
+            </template>
+            <span v-else>{{ m.content }}</span>
           </div>
         </template>
         <template v-if="pending">
@@ -196,7 +212,7 @@ onMounted(() => action('state'))
             v-model="draft"
             rows="2"
             maxlength="500"
-            placeholder="描述你想调整的布局…"
+            :placeholder="readOnly ? '输入想试摆的方案，不会改图…' : '描述你想调整的布局…'"
             aria-label="输入布局需求"
             @keydown.enter.exact="
               (e) => {
@@ -208,7 +224,15 @@ onMounted(() => action('state'))
             "
           />
           <div>
-            <small>Enter 发送 · Shift + Enter 换行</small
+            <button
+              class="preflight"
+              title="仅检查可行性，不修改图纸"
+              :aria-pressed="readOnly"
+              :disabled="busy"
+              @click="readOnly = !readOnly"
+            >
+              <Check v-if="readOnly" />仅预检</button
+            ><small>Enter 发送</small
             ><button class="primary" :disabled="busy || !draft.trim()" title="发送" @click="send(draft)">
               <ArrowUp />
             </button>
