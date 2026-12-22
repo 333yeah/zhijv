@@ -157,7 +157,7 @@ export const server = createServer(async (req, res) => {
       emit({ ...view(s), log: [] })
     } catch (e) {
       emit({
-        error: /^(DeepSeek|请在服务端|未找到|模型未)/.test(e.message)
+        error: /^(DeepSeek|请在服务端|未找到|模型未|模拟超时|模拟中断)/.test(e.message)
           ? e.message
           : '模型连接超时或不可用，请重试。',
       })

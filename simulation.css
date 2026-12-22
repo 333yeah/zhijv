@@ -664,3 +664,40 @@ aside > .error {
     font-size: 12px;
   }
 }
+.search-log {
+  background: #f6f6fc;
+  border-radius: 12px;
+  padding: 12px;
+  font-size: 12px;
+  color: #676584;
+  line-height: 1.8;
+}
+.search-log b,
+.search-log div,
+.quick-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.search-log b,
+.quick-search,
+.welcome button:first-of-type {
+  color: var(--purple);
+  font-weight: 600;
+}
+.search-log div {
+  margin-top: 6px;
+}
+.search-log div svg {
+  color: #188461;
+}
+.quick-search {
+  font-size: 12px;
+  padding: 4px 7px;
+  border-radius: 7px;
+  background: #f2efff;
+}
+.welcome button:first-of-type {
+  background: #f5f3ff;
+  border-color: #d8d2ff;
+}

@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
-import { X, Trash2, BookmarkPlus, ArrowRight, Upload, Download } from '@lucide/vue'
+import { X, Trash2, BookmarkPlus, ArrowRight, Upload, Download, WandSparkles } from '@lucide/vue'
 import { modes, scenarios, simulate, traffic, options } from './simulation'
 import { archiveKey, recoveryKey, changedIds, project } from './projects'
 import { offset, objects, footprint } from './layout'
@@ -60,13 +60,30 @@ const plans = ref([]),
   removeId = ref(''),
   paths = ref(),
   dialog = ref()
+const run = computed(() => (props.compare ? null : props.preview?.optimization))
+const trials = computed(() => {
+  if (!props.preview || props.compare) return []
+  const rows = run.value?.alternatives || [{ name: 'AI 试摆', items: props.preview.items }]
+  return rows.map((p, i) => ({
+    ...p,
+    id: i === 0 ? 'preview' : 'candidate-' + i,
+    settings: props.preview.settings,
+    trial: true,
+  }))
+})
 const left = ref(props.compare ? 'before' : 'now'),
   right = ref(props.compare ? 'now' : props.preview ? 'preview' : '')
+function constraintNames(ids) {
+  return ids.map((id) => objects[props.items.find((i) => i.id === id).key][0]).join('、')
+}
+function pickTrial(p) {
+  left.value = 'now'
+  right.value = p.id
+  notice.value = ''
+}
 const choices = computed(() => [
   { id: 'now', name: '当前图纸', items: props.items },
-  ...(props.preview
-    ? [{ id: 'preview', name: 'AI 试摆', items: props.preview.items, settings: props.preview.settings }]
-    : []),
+  ...trials.value,
   ...(props.previous ? [{ id: 'before', name: '上次修改前', items: props.previous }] : []),
   ...[incoming.value, saved.value].filter(Boolean),
   ...plans.value,
@@ -75,7 +92,7 @@ const chosen = (id) => choices.value.find((p) => p.id === id)
 const view = ref('layout')
 const highlights = computed(() => (other.value ? changedIds(current.value.items, other.value.items) : []))
 const chosenSettings = computed(() => {
-  const trial = [current.value, other.value].find((p) => p?.id === 'preview')
+  const trial = selectedTrial.value
   if (trial) return trial.settings
   return restoreSettings.value
     ? other.value?.settings || current.value?.settings || props.settings
@@ -84,6 +101,12 @@ const chosenSettings = computed(() => {
 
 const current = computed(() => chosen(left.value)),
   other = computed(() => chosen(right.value))
+const selectedTrial = computed(() => [other.value, current.value].find((p) => p?.trial))
+const higher = computed(() =>
+  trials.value.find(
+    (p) => p.stats?.score > trials.value[0].stats.score && p.actions.length > trials.value[0].actions.length,
+  ),
+)
 const a = computed(() => simulate(current.value.items, chosenSettings.value))
 const b = computed(() => other.value && simulate(other.value.items, chosenSettings.value))
 const columns = computed(() =>
@@ -176,7 +199,9 @@ function store(rows) {
   }
 }
 function save(candidate) {
-  const title = name.value.trim() || (candidate ? '试摆' : '布局') + '方案 ' + (plans.value.length + 1)
+  const title =
+    name.value.trim() ||
+    (candidate ? selectedTrial.value.name : '布局方案') + ' · ' + (plans.value.length + 1)
   if (plans.value.some((p) => p.name === title)) {
     notice.value = '已有同名方案，请换个名字。'
     return
@@ -185,8 +210,8 @@ function save(candidate) {
   const row = {
     id,
     name: title,
-    items: candidate ? props.preview.items : props.items,
-    settings: candidate ? props.preview.settings : props.settings,
+    items: candidate ? selectedTrial.value.items : props.items,
+    settings: candidate ? selectedTrial.value.settings : props.settings,
   }
   if (!store([row, ...plans.value])) return
   if (!right.value) right.value = id
@@ -218,13 +243,66 @@ function pick(side, id) {
 }
 </script>
 <template>
-  <dialog ref="dialog" class="library" aria-label="方案库" @cancel.prevent="emit('close')">
+  <dialog
+    ref="dialog"
+    class="library"
+    :class="{ optimizer: run }"
+    aria-label="方案库"
+    @cancel.prevent="emit('close')"
+  >
     <div class="library-top">
-      <h3>{{ compare ? '修改前后对比' : preview ? 'AI 候选方案' : '方案库' }}</h3>
-      <span>保存在此浏览器 · {{ plans.length }} 份</span
+      <h3 v-if="run"><WandSparkles />通行优化</h3>
+      <h3 v-else>{{ compare ? '修改前后对比' : preview ? 'AI 候选方案' : '方案库' }}</h3>
+      <span v-if="run"
+        >{{ run.rounds.filter((r) => r.count).length }} 轮搜索 · 复测 {{ run.tested }} 套 · 保留
+        {{ trials.length }} 套</span
+      >
+      <span v-else>保存在此浏览器 · {{ plans.length }} 份</span
       ><button title="关闭方案库" @click="emit('close')"><X /></button>
     </div>
-    <div class="library-form">
+    <template v-if="run">
+      <div class="trial-cards">
+        <button
+          v-for="p in trials"
+          :key="p.id"
+          :aria-pressed="selectedTrial?.id === p.id"
+          @click="pickTrial(p)"
+          :aria-label="p.name"
+        >
+          <span>{{ p.name }}</span><strong>{{ p.stats.score }} <small>分</small></strong>
+          <small
+            >移动 {{ p.actions.length }} 件 ·
+            <span style="white-space: nowrap">{{ p.moveMm / 10 }} cm</span></small
+          >
+        </button>
+      </div>
+      <div v-if="selectedTrial" class="rationale">
+        <b>{{ selectedTrial.name }}</b> {{ selectedTrial.reason }}。<template
+          v-if="selectedTrial.id === 'preview' && higher"
+          >与 {{ higher.stats.score }} 分方案相比，少移动
+          {{ higher.actions.length - selectedTrial.actions.length }} 件家具。</template
+        >
+        <span v-if="selectedTrial.stats.trips < selectedTrial.stats.total"
+          >仍有 {{ selectedTrial.stats.total - selectedTrial.stats.trips }} 次行程受阻。</span
+        >
+      </div>
+      <details class="audit">
+        <summary>诊断与复测记录</summary>
+        <div v-for="fact in selectedTrial?.facts" class="fact">{{ fact }}</div>
+        <div v-for="note in run.notes">· {{ note }}</div>
+        <div v-for="round in run.rounds">
+          {{ round.title }} · 复测 {{ round.count }} 套 · 当前优选 {{ round.score }} 分
+        </div>
+        <div v-if="run.limits.onlyIds">只移动 {{ constraintNames(run.limits.onlyIds) }}</div>
+        <div v-if="run.limits.lockedIds.length">锁定 {{ constraintNames(run.limits.lockedIds) }}</div>
+        <p>
+          限定原房间内移动，每件最多 {{ run.limits.maxMoveMm }} mm，每套最多
+          {{ run.limits.maxItems }}
+          件。优先恢复可达行程，再看各档通行余量、质量分、移动件数和距离。只展示复测有改善的方案。
+        </p>
+      </details>
+    </template>
+    <div class="library-form" v-if="!run">
       <input
         ref="file"
         hidden
@@ -237,14 +315,18 @@ function pick(side, id) {
       <button @click="download(choices[0])"><Download />下载项目</button>
       <input v-model="name" maxlength="32" placeholder="方案名称" aria-label="方案名称" />
       <button @click="save(false)"><BookmarkPlus />保存当前</button>
-      <button v-if="preview" @click="save(true)">保存试摆</button>
-      <button v-if="preview" @click="emit('discard')">放弃试摆</button>
+      <button v-if="selectedTrial" @click="save(true)">保存试摆</button>
+      <button v-if="preview && !compare" @click="emit('discard')">放弃试摆</button>
     </div>
     <p role="status" v-if="error || notice">{{ error || notice }}</p>
     <div class="library-meta">
+      <button v-if="run && selectedTrial" @click="save(true)" class="save-trial">
+        <BookmarkPlus />保存所选
+      </button>
+      <button v-if="run" @click="emit('discard')">放弃试摆</button>
       {{ scenarios[chosenSettings.scene].name }} · {{ chosenSettings.width / 10 }} cm ·
       {{ chosenSettings.speed }} m/s
-      <label v-if="left !== 'preview' && right !== 'preview' && (other?.settings || current?.settings)"
+      <label v-if="!selectedTrial && (other?.settings || current?.settings)"
         ><input type="checkbox" v-model="restoreSettings" />使用{{
           other?.settings ? '右' : '左'
         }}侧保存参数对比及应用</label
@@ -257,8 +339,8 @@ function pick(side, id) {
     <div v-if="other" class="delta">
       <b>右侧相对左侧</b>
       <span>评分 {{ delta(b.quality.score - a.quality.score) }}</span
-      ><span>可达行程 {{ delta(b.tripsOk - a.tripsOk) }} 次</span>
-      <span>使用受限 {{ delta(b.quality.warnings - a.quality.warnings) }} 处</span>
+      ><span>可达行程 {{ a.tripsOk }} → {{ b.tripsOk }} 次</span>
+      <span>使用受限 {{ a.quality.warnings }} → {{ b.quality.warnings }} 处</span>
       <div>{{ diff.join('，') || '两份布局相同' }}</div>
     </div>
     <div class="plan-columns">
@@ -320,7 +402,7 @@ function pick(side, id) {
             >{{ profile.width / 10 }} cm · {{ profile.passed }} / {{ profile.routes.length }}</span
           >
         </div>
-        <div class="metric">
+        <div class="metric" v-if="!run || view === 'heat'">
           <span>热度峰值 {{ heat }} 次</span><span>使用受限 {{ r.quality.warnings }} 处</span
           ><span>冲突 {{ r.issues.length }} 处</span>
         </div>
@@ -343,7 +425,15 @@ function pick(side, id) {
             :disabled="busy || uploading"
             @click="emit('apply', p.items, chosenSettings)"
           >
-            {{ p.id === 'preview' ? '确认应用 AI 方案' : p.id === 'before' ? '恢复修改前' : '应用此方案' }}
+            {{
+              p.trial
+                ? run
+                  ? '确认应用' + p.name
+                  : '确认应用 AI 方案'
+                : p.id === 'before'
+                  ? '恢复修改前'
+                  : '应用此方案'
+            }}
             <ArrowRight />
           </button>
         </div>
@@ -505,6 +595,127 @@ p {
   }
   .library-top span {
     font-size: 10px;
+  }
+}
+.optimizer .library-top h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #4238a5;
+}
+.trial-cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin: 12px 0;
+}
+.trial-cards button {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 8px;
+  padding: 10px 14px;
+  color: #454a62;
+  text-align: left;
+  background: #fafbfe;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.trial-cards span {
+  font-weight: 650;
+}
+.trial-cards strong {
+  grid-row: span 2;
+  font-size: 23px;
+  letter-spacing: -0.5px;
+}
+.trial-cards small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.trial-cards button[aria-pressed='true'] {
+  background: #f3f1ff;
+  border-color: #877aef;
+  color: #5042d3;
+  box-shadow: inset 0 0 0 1px #bdb5fa;
+}
+.trial-cards button:hover {
+  border-color: #887cef;
+}
+.rationale {
+  font-size: 13px;
+  color: #424760;
+  line-height: 1.75;
+}
+.rationale b {
+  color: #08745b;
+  margin-right: 6px;
+}
+.audit {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #686982;
+  line-height: 1.8;
+}
+.fact {
+  color: #08745b;
+  font-weight: 600;
+}
+.audit summary {
+  color: var(--purple);
+  cursor: pointer;
+  display: list-item;
+}
+.optimizer .library-meta {
+  margin: 5px 0;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.optimizer .library-meta button {
+  padding: 5px 8px;
+  background: #f5f5fb;
+}
+.optimizer .library-meta .save-trial {
+  color: var(--purple);
+  font-weight: 600;
+}
+.optimizer .library-form {
+  margin: 7px 0;
+}
+.optimizer .thumb {
+  max-height: 29vh;
+}
+.optimizer .notes {
+  margin: 6px 0;
+}
+.optimizer .delta {
+  padding: 7px 12px;
+}
+@media (max-width: 650px) {
+  .trial-cards {
+    gap: 5px;
+  }
+  .trial-cards button {
+    display: flex;
+    flex-direction: column;
+    align-items: start;
+    padding: 6px;
+    font-size: 12px;
+  }
+  .trial-cards small {
+    font-size: 10px;
+  }
+  .trial-cards strong {
+    font-size: 18px;
+  }
+  .optimizer .library-meta button {
+    font-size: 11px;
+  }
+  .optimizer .thumb {
+    max-height: 22vh;
+  }
+  .optimizer .library-top {
+    gap: 5px;
   }
 }
 </style>

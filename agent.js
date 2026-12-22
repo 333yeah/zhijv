@@ -1,3 +1,5 @@
+import { constraints, recommendation } from './optimizer.js'
+import { runSearch } from './search-worker.js'
 import { doorSpecs } from './spatial.js'
 import { options, simulate, summary, modes, places, scenarios } from './simulation.js'
 import { selectable } from './drawing.js'
@@ -8,6 +10,25 @@ const tools = [
     name: 'get_layout',
     description: '读取当前房间、家具坐标、禁放区和可添加的家具。每轮先调用。',
     parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'optimize_layout',
+    description:
+      '自主优化通行体验或动线。自动诊断、试摆多个方案、复测各档并评分推荐。仅平移原房间内的家具，用户确认才生效。未明确指定的参数一律省略。仅当明确限定可移动家具时填 onlyIds，明确禁止移动时填 lockedIds。',
+    parameters: {
+      type: 'object',
+      properties: {
+        lockedIds: { type: 'array', items: { type: 'string' } },
+        onlyIds: { type: 'array', items: { type: 'string' } },
+        maxMoveMm: {
+          type: 'integer',
+          minimum: 0,
+          maximum: 2000,
+          description: '用户指定的单件位移上限，默认800毫米',
+        },
+        maxItems: { type: 'integer', minimum: 1, maximum: 3, description: '单套可移动件数上限，默认3' },
+      },
+    },
   },
   {
     name: 'simulate_life',
@@ -82,6 +103,8 @@ const tools = [
 ].map((fn) => ({ type: 'function', function: fn }))
 
 const schema = (name) => tools.find((t) => t.function.name === name).function.parameters
+for (const key of ['scene', 'width', 'from', 'to'])
+  schema('optimize_layout').properties[key] = schema('simulate_life').properties[key]
 schema('check_collisions').properties = {
   ...schema('simulate_life').properties,
   actions: schema('edit_layout').properties.actions,
@@ -166,8 +189,29 @@ function trialReport(log, actions, before, after) {
   )
   return lines.join('\n')
 }
+async function search(list, settings, args, emit, local = false) {
+  const tool = 'optimize_layout'
+  emit({ tool, step: (local ? '本地搜索' : '自主优化') + ' · 正在检测门扇、动线与使用区' })
+  const run = await runSearch(list, settings, args, emit)
+  const best = run.alternatives[0]
+  const preview = best ? { items: best.items, settings, optimization: run } : undefined
+  emit({
+    tool,
+    step: best ? '已筛选 ' + run.alternatives.length + ' 套方案，等待确认' : '保留原布局',
+    preview,
+    actions: best?.actions,
+    analysis: best ? undefined : { mode: 'simulation', settings: { ...settings, view: 'stress' } },
+  })
+  return { next: list, log: [], reply: (local ? '本次使用本地模拟搜索。\n' : '') + recommendation(run) }
+}
 export async function chat(list, history, text, selected, emit, ask = deepseek, readOnly = false, context) {
   const all = selectable(list)
+  // Fallback only for a simple unconstrained goal. Never discard a user's
+  // room, distance or furniture constraints if the language model is offline.
+  const genericGoal =
+    /^(?:请|帮我|请帮我)?(?:自动|自主)?(?:改善|优化|提升)(?:这个家|家里|全屋)?的?(?:通行体验|动线|通行|通行效率)[。！!？?]?$/.test(
+      text.trim(),
+    )
   let current = options(context)
   const config = (args) =>
     options({
@@ -177,7 +221,7 @@ export async function chat(list, history, text, selected, emit, ask = deepseek, 
       frequencies: args.scene && args.scene !== current.scene ? null : current.frequencies,
     })
   const simulationPrompt =
-    '试摆时用check_collisions的actions及场景参数，before和after分别是原方案和候选模拟，用不超过150字的纯文本简述评分与可达变化，禁止Markdown表格。gap仅为路线附近局部边界间距，不是两家具整体净距，不能据此判断使用区达标，提醒点击方案对比后才应用。用户问步行、路线、生活模拟、人流热力图、拥堵、通行、空间压力、空间质量评分、开门角度、家具使用空间时，先get_layout，再调用simulate_life，不能用直线测距代替。指定两地点用custom，起夜用night。每条路线meters是单次距离，总meters是可达行程按预设次数累计距离。输出简短中文结论，区分热度和真实拥堵、开门冲突与开门后可达性，不要臆测卡点、尺寸或安全性。除非明确要求改图，只做分析。界面会自动切换到所选视图。当前场景参数：' +
+    '当用户提出改善通行、自动优化家具布局、优化动线、推荐多套方案等目标且未给具体摆法，先 get_layout 再立即调用 optimize_layout，一次即可，系统自动循环复测。不得自行替用户指定范围或改变模拟参数，未提到参数时传空对象，不要先做单一试摆。保留指定的锁定家具、位移和场景限制。仅问分析或已给出具体移动指令时不调用自主优化。单一试摆时用check_collisions的actions及场景参数，before和after分别是原方案和候选模拟，用不超过150字的纯文本简述评分与可达变化，禁止Markdown表格。gap仅为路线附近局部边界间距，不是两家具整体净距，不能据此判断使用区达标，提醒点击方案对比后才应用。用户问步行、路线、生活模拟、人流热力图、拥堵、通行、空间压力、空间质量评分、开门角度、家具使用空间时，先get_layout，再调用simulate_life，不能用直线测距代替。指定两地点用custom，起夜用night。每条路线meters是单次距离，总meters是可达行程按预设次数累计距离。输出简短中文结论，区分热度和真实拥堵、开门冲突与开门后可达性，不要臆测卡点、尺寸或安全性。除非明确要求改图，只做分析。界面会自动切换到所选视图。当前场景参数：' +
     JSON.stringify(current)
   const messages = [
     {
@@ -186,7 +230,7 @@ export async function chat(list, history, text, selected, emit, ask = deepseek, 
         prompt +
         simulationPrompt +
         (readOnly
-          ? '当前为候选方案模式，所有调整请求（包括明确要求执行）都用 check_collisions 的 actions 参数生成试摆，禁止直接修改，确认由用户在界面操作。回答纯分析问题时无需强调预检。'
+          ? '当前为候选方案模式。自主优化用 optimize_layout，具体的增删、移动或旋转用 check_collisions 的 actions 参数生成试摆。禁止直接修改，确认由用户在界面操作。回答纯分析问题时无需强调预检。'
           : ''),
     },
     ...history.slice(-10),
@@ -199,6 +243,7 @@ export async function chat(list, history, text, selected, emit, ask = deepseek, 
     try {
       msg = await ask(messages, readOnly)
     } catch (error) {
+      if (genericGoal) return search(list, options(context), {}, emit, true)
       if (report) return { next: list, log: [], reply: report }
       throw error
     }
@@ -228,6 +273,14 @@ export async function chat(list, history, text, selected, emit, ask = deepseek, 
             })),
           }
           emit({ step: '已读取户型 · ' + all.length + ' 件家具及设施', tool: 'get_layout' })
+        } else if (call.function.name === 'optimize_layout' && read) {
+          const args = JSON.parse(call.function.arguments)
+          const { scene, width, from, to } = args
+          const settings = config(
+            Object.fromEntries(Object.entries({ scene, width, from, to }).filter(([, v]) => v !== undefined)),
+          )
+          const limits = constraints(list, args)
+          return search(list, settings, limits, emit)
         } else if (call.function.name === 'simulate_life' && read) {
           const settings = config(JSON.parse(call.function.arguments))
           current = settings

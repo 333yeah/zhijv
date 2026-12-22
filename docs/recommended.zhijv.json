@@ -1,0 +1,125 @@
+{
+  "format": "zhijv",
+  "version": 1,
+  "house": "house-108",
+  "items": [
+    {
+      "id": "n_l30yjjupqs",
+      "key": "bed",
+      "x": 1900,
+      "y": 1150,
+      "angle": 0
+    },
+    {
+      "id": "n_ecv4tkmuff",
+      "key": "night",
+      "x": 825,
+      "y": 350,
+      "angle": 0
+    },
+    {
+      "id": "n_zllg1807ct",
+      "key": "night",
+      "x": 2975,
+      "y": 350,
+      "angle": 0
+    },
+    {
+      "id": "n_45gklybgiu",
+      "key": "wardrobe",
+      "x": 450,
+      "y": 3200,
+      "angle": 270
+    },
+    {
+      "id": "n_31m1e7z17o",
+      "key": "single",
+      "x": 7850,
+      "y": 1100,
+      "angle": 0
+    },
+    {
+      "id": "n_vopfhsbi92",
+      "key": "desk",
+      "x": 6750,
+      "y": 2475,
+      "angle": 270
+    },
+    {
+      "id": "n_k9hi8lvgly",
+      "key": "smallBed",
+      "x": 10600,
+      "y": 1150,
+      "angle": 0
+    },
+    {
+      "id": "n_fmm5pvwvv9",
+      "key": "closet",
+      "x": 11550,
+      "y": 3300,
+      "angle": 90
+    },
+    {
+      "id": "n_e0dnh8egsn",
+      "key": "sofa",
+      "x": 1450,
+      "y": 6200,
+      "angle": 0
+    },
+    {
+      "id": "n_sec17932m9",
+      "key": "dining",
+      "x": 5300,
+      "y": 6445,
+      "angle": 0
+    },
+    {
+      "id": "n_5bfppmnzxw",
+      "key": "fridge",
+      "x": 7950,
+      "y": 8525,
+      "angle": 180
+    },
+    {
+      "id": "n_9dv1j6a8ng",
+      "key": "largeDesk",
+      "x": 11050,
+      "y": 8500,
+      "angle": 180
+    },
+    {
+      "id": "n_k9ayu52s57",
+      "key": "office",
+      "x": 11380,
+      "y": 7800,
+      "angle": 0
+    },
+    {
+      "id": "n_klw1lue67h",
+      "key": "shelf",
+      "x": 10950,
+      "y": 5425,
+      "angle": 0
+    }
+  ],
+  "settings": {
+    "scene": "daily",
+    "width": 500,
+    "from": "master",
+    "to": "bath",
+    "view": "routes",
+    "frequencies": null,
+    "heatMode": "relative",
+    "doorAngles": {},
+    "rules": {
+      "wardrobe": 800,
+      "desk": 900,
+      "dining": 750,
+      "fridge": 900,
+      "bed": 600,
+      "sofa": 400
+    },
+    "speed": 1,
+    "heatLimit": 50
+  }
+}

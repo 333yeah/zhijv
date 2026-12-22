@@ -14,7 +14,7 @@ import {
   Activity,
   PencilRuler,
   Ruler,
-  Table2,
+  WandSparkles,
   Check,
   LoaderCircle,
   X,
@@ -55,7 +55,9 @@ function showAssets(value) {
   choose()
   if (!value) scroll()
 }
-function openLibrary(before = false) {
+const archiveOnly = ref(false)
+function openLibrary(before = false, archive = false) {
+  archiveOnly.value = archive
   compare.value = before
   error.value = ''
   library.value = true
@@ -142,11 +144,10 @@ function showSimulation(active, details = active) {
   if (!details) scroll()
 }
 const samples = [
+  [WandSparkles, '帮我改善这个家的通行体验'],
   [Activity, '模拟日常起居，生成人流热力图'],
   [Ruler, '量一下沙发和餐桌的净距'],
   [Sofa, '把客厅沙发向右移动 50 厘米'],
-
-  [Table2, '试摆餐桌上移 25 厘米，对比 65 厘米通行效果'],
 ]
 const target = computed(() => layout.value.items.find((i) => i.id === selected.value))
 function showChat() {
@@ -286,7 +287,7 @@ onMounted(() => action('state'))
     <div class="actions">
       <button
         :disabled="busy || !layout.items.length"
-        @click="openLibrary()"
+        @click="openLibrary(false, true)"
         title="方案库"
         aria-label="方案库"
       >
@@ -365,7 +366,7 @@ onMounted(() => action('state'))
           <div v-if="!layout.history.length && !pending" class="welcome">
             <div class="avatar"><Sparkles /></div>
             <h2>想怎么调整你的家？</h2>
-            <p>告诉我想调整的地方，预览布局和评分变化，确认后再应用。</p>
+            <p>告诉我想改善什么。我会查找通行瓶颈，试摆多套方案，比较后再由你决定。</p>
             <h4>试试这些指令</h4>
             <button v-for="[icon, label] in samples" :key="label" :disabled="busy" @click="send(label)">
               <component :is="icon" />{{ label }}<ArrowUpRight />
@@ -396,12 +397,21 @@ onMounted(() => action('state'))
             <div class="user">
               <span>{{ pending }}</span>
             </div>
+            <div class="search-log" v-if="steps.some((s) => s.tool === 'optimize_layout')" aria-live="polite">
+              <b><WandSparkles />正在优化通行</b>
+              <div v-for="step in steps.filter((s) => s.round || s.notes)"><Check />{{ step.step }}</div>
+            </div>
             <div class="thinking"><LoaderCircle class="spin" />{{ steps.at(-1)?.step || '连接中' }}</div>
           </template>
         </div>
         <div class="compose">
           <button class="show-preview" v-if="preview && !busy" @click="openLibrary()">
-            试摆已就绪 · 方案对比 <ArrowUpRight />
+            {{
+              preview.optimization
+                ? '查看 ' + preview.optimization.alternatives.length + ' 套通行优化方案'
+                : '试摆已就绪 · 方案对比'
+            }}
+            <ArrowUpRight />
           </button>
           <div class="field">
             <button class="target" v-if="target" @click="selected = ''">
@@ -423,7 +433,16 @@ onMounted(() => action('state'))
               "
             />
             <div>
-              <span class="preflight"><Check />确认后应用</span
+              <button
+                v-if="layout.history.length"
+                class="quick-search"
+                :disabled="busy"
+                @click="send(samples[0][1])"
+                title="自主优化当前场景"
+              >
+                <WandSparkles />优化通行
+              </button>
+              <span v-else class="preflight"><Check />确认后应用</span
               ><small>{{ layout.configured ? 'DeepSeek' : '等待配置' }}</small>
               <button class="primary" :disabled="busy || !draft.trim()" title="发送" @click="send(draft)">
                 <ArrowUp />
@@ -439,7 +458,7 @@ onMounted(() => action('state'))
     :items="layout.items"
     :busy="busy"
     :error="error"
-    :preview="preview"
+    :preview="archiveOnly ? null : preview"
     :previous="layout.previous"
     :compare="compare"
     :parseProject="parseProject"
