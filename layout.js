@@ -259,7 +259,8 @@ export function change(list, actions) {
   for (const a of actions) {
     let item = next.find((i) => i.id === a.id)
     if (a.op === 'add') {
-      if (!Object.hasOwn(catalog, a.key) || next.length >= 40) throw Error('家具类型无效或数量超限')
+      if (typeof a.key !== 'string' || !Object.hasOwn(catalog, a.key) || next.length >= 40)
+        throw Error('家具类型无效或数量超限')
       item = { id: 'j_' + crypto.randomUUID().slice(0, 8), key: a.key, angle: number(a.angle ?? 0) }
       Object.assign(
         item,

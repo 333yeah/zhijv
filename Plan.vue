@@ -1,9 +1,11 @@
 <script setup>
 import FlowLayer from './FlowLayer.vue'
 import { modes, scenarios, COLS, ROWS, STEP, traffic } from './simulation'
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, watch, toRaw, onUnmounted } from 'vue'
 import {
   Route,
+  RotateCw,
+  Trash2,
   ChartNoAxesColumn,
   Flame,
   Activity,
@@ -21,6 +23,7 @@ import {
 } from '@lucide/vue'
 import {
   objects,
+  change,
   offset,
   describe,
   measure,
@@ -30,8 +33,19 @@ import {
   localParts,
   wallNames,
 } from './layout'
-const props = defineProps(['items', 'selected', 'changed', 'analysis', 'simulation', 'focus', 'motion'])
-const emit = defineEmits(['select', 'error', 'configure', 'panel'])
+const props = defineProps([
+  'items',
+  'selected',
+  'changed',
+  'analysis',
+  'simulation',
+  'focus',
+  'motion',
+  'busy',
+  'placing',
+  'angle',
+])
+const emit = defineEmits(['select', 'error', 'configure', 'panel', 'edit', 'cancel'])
 const paths = ref(null),
   labels = ref(true),
   zoom = ref(100),
@@ -128,13 +142,92 @@ function scale(n) {
   zoom.value = Math.max(60, Math.min(220, n))
   if (zoom.value <= 100) pan.value = [0, 0]
 }
+const canvas = ref(),
+  ghost = ref(null)
 let drag
+const drawn = computed(() => {
+  const g = ghost.value
+  if (!g) return props.items
+  return g.add ? [...props.items, g.item] : props.items.map((i) => (i.id === g.item.id ? g.item : i))
+})
+function world(e) {
+  const m = canvas.value?.querySelector('svg')?.getScreenCTM()
+  return m ? new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse()) : null
+}
+function cancel() {
+  drag = null
+  ghost.value = null
+}
+function escape(e) {
+  if (e.key !== 'Escape' || document.querySelector('dialog[open]')) return
+  cancel()
+  if (props.placing) emit('cancel')
+  else setMode('')
+}
+onMounted(() => window.addEventListener('keydown', escape))
+onUnmounted(() => window.removeEventListener('keydown', escape))
+watch(
+  () => [props.placing, props.angle, props.busy, props.simulation],
+  () => {
+    cancel()
+    if (props.placing) setMode('')
+  },
+)
 function start(e) {
+  if (e.button !== 0 || !e.isPrimary) return
   sample(e)
-  if (zoom.value <= 100) return
-  drag = [e.clientX, e.clientY, ...pan.value]
-  drag.push(e.target.closest('[data-id]')?.dataset.id || '')
+  const origin = world(e)
+  if (!origin) return
+  const id = e.target.closest('[data-id]')?.dataset.id || ''
+  const obj = item(id)
+  const movable = !mode.value && !props.simulation && !props.busy && obj && !obj.fixed
+  drag = {
+    pointer: e.pointerId,
+    x: e.clientX,
+    y: e.clientY,
+    pan: pan.value,
+    id,
+    origin,
+    obj: movable ? obj : null,
+  }
   e.currentTarget.setPointerCapture(e.pointerId)
+}
+function previewAt(e) {
+  const p = world(e)
+  if (!p) return
+  const add = !!props.placing
+  const source = add ? { id: 'ghost', key: props.placing, angle: props.angle } : drag.obj
+  const snap = (n) => Math.round(n / 10) * 10
+  const x = add ? snap(p.x) : source.x + snap(p.x - drag.origin.x)
+  const y = add ? snap(p.y) : source.y + snap(p.y - drag.origin.y)
+  const action = add
+    ? { op: 'add', key: source.key, angle: source.angle, x, y }
+    : { op: 'move', id: source.id, x, y }
+  let error = ''
+  try {
+    change(
+      toRaw(props.items).filter((i) => !i.fixed),
+      [action],
+    )
+  } catch (e) {
+    error = e.message
+  }
+  ghost.value = { item: { ...source, x, y }, add, action, error }
+}
+function place(e) {
+  previewAt(e)
+  const g = ghost.value
+  cancel()
+  if (!g) return
+  if (g.error) emit('error', g.error)
+  else emit('edit', g.action)
+}
+function hoverAsset(e) {
+  if (props.placing && !props.busy) previewAt(e)
+}
+function leave() {
+  heatAt.value = null
+  if (props.placing && !drag) ghost.value = null
 }
 const heatAt = ref(null)
 const heat = computed(() => (props.simulation?.view === 'heat' ? traffic(props.simulation) : null))
@@ -151,21 +244,39 @@ function sample(e) {
 }
 function move(e) {
   sample(e)
-  if (!drag) return
+  if (props.placing && !props.busy) {
+    previewAt(e)
+    return
+  }
+  if (!drag || drag.pointer !== e.pointerId) return
+  if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4) return
+  drag.moved = true
+  if (drag.obj) {
+    previewAt(e)
+    return
+  }
+  if (zoom.value <= 100) return
   const rect = e.currentTarget.getBoundingClientRect()
-  pan.value = [e.clientX, e.clientY].map((v, i) => {
+  pan.value = [e.clientX - drag.x, e.clientY - drag.y].map((delta, i) => {
     const limit = ((zoom.value / 100 - 1) * (i ? rect.height : rect.width)) / 2
-    return Math.max(-limit, Math.min(limit, drag[i + 2] + v - drag[i]))
+    return Math.max(-limit, Math.min(limit, drag.pan[i] + delta))
   })
 }
 function finish(e) {
-  if (!drag || Math.hypot(e.clientX - drag[0], e.clientY - drag[1]) < 4)
-    pick(drag?.[4] || e.target.closest('[data-id]')?.dataset.id || '')
-  drag = null
+  if (!drag || drag.pointer !== e.pointerId) return
+  if (!props.busy && (props.placing || (drag.obj && drag.moved))) {
+    place(e)
+    return
+  }
+  if (!drag.moved) pick(drag.id)
+  cancel()
+}
+function drop(e) {
+  if (props.placing && !props.busy) place(e)
 }
 </script>
 <template>
-  <section class="canvas" :class="{ analyzing: mode, simulating: simulation }" @keydown.esc="setMode('')">
+  <section class="canvas" :class="{ analyzing: mode, simulating: simulation }">
     <template v-if="simulation">
       <div class="flow-tabs">
         <button
@@ -182,7 +293,7 @@ function finish(e) {
     </template>
     <template v-else>
       <div class="legend"><span class="floor">1F</span> 平面布局 <i /> {{ items.length }} 件家具及设施</div>
-      <div class="tags">
+      <div class="tags" v-if="!placing">
         <button
           title="测量距离"
           :aria-pressed="mode === 'distance'"
@@ -204,13 +315,17 @@ function finish(e) {
       </div>
     </template>
     <div
+      ref="canvas"
       class="drawing"
+      @dragover.prevent="hoverAsset"
+      @drop.prevent="drop"
+      @dragleave.self="leave"
       @wheel.prevent="scale(zoom + Math.sign(-$event.deltaY) * 10)"
       @pointerdown="start"
       @pointermove="move"
-      @pointerleave="heatAt = null"
+      @pointerleave="leave"
       @pointerup="finish"
-      @pointercancel="drag = null"
+      @pointercancel="cancel"
       :class="{ grab: zoom > 100 }"
     >
       <svg
@@ -252,13 +367,18 @@ function finish(e) {
           <g v-html="simulation ? paths.open : paths.base" />
         </g>
         <g
-          v-for="i in items"
+          v-for="i in drawn"
           :key="i.id"
           :data-id="i.id"
           :class="[
             i.fixed ? 'fixed-object' : 'piece',
             i.key,
-            { chosen: !mode && selected === i.id, recent: !mode && changed.includes(i.id) },
+            {
+              ghost: ghost?.item.id === i.id,
+              invalid: ghost?.item.id === i.id && ghost?.error,
+              chosen: !mode && selected === i.id,
+              recent: !mode && changed.includes(i.id),
+            },
           ]"
           :style="{ transform: 'translate(' + i.x + 'px,' + i.y + 'px) rotate(' + i.angle + 'deg)' }"
         >
@@ -322,6 +442,15 @@ function finish(e) {
           </g>
         </g>
       </svg>
+    </div>
+    <div v-if="ghost || placing" class="placement" :class="{ bad: ghost?.error }" role="status">
+      {{
+        ghost?.error ||
+        (ghost
+          ? objects[ghost.item.key][0] + ' · ' + ghost.item.x + ', ' + ghost.item.y + ' mm'
+          : '点击图纸放置' + objects[placing][0])
+      }}
+      <button title="取消操作" @click="escape({ key: 'Escape' })"><X /></button>
     </div>
     <div v-if="simulation" class="flow-key">
       <button @click="emit('panel')">
@@ -387,25 +516,35 @@ function finish(e) {
       <button title="关闭分析" @click="setMode('')"><X /></button>
     </div>
     <template v-else>
-      <div class="toolbar">
+      <div class="toolbar" v-show="!placing && !ghost">
         <button title="缩小" @click="scale(zoom - 10)"><Minus /></button>
         <button title="恢复比例" @click="scale(100)">{{ zoom }}%</button>
         <button title="放大" @click="scale(zoom + 10)"><Plus /></button><i />
         <button title="适合画布" @click="scale(100)"><Maximize /></button>
       </div>
-      <div class="selected" v-if="current">
+      <div class="selected" v-if="current && !placing && !ghost">
         <Scan />{{ describe(current).room }} · {{ objects[current.key][0] }}
-        <small>{{ current.fixed ? '固定设施' : current.angle + '°' }}</small><button
-          @click="emit('select', '')"
-          title="取消选择"
-        >
+        <small>{{ current.fixed ? '固定设施' : current.angle + '°' }}</small>
+        <template v-if="!current.fixed">
+          <button
+            title="顺时针旋转 90°"
+            :disabled="busy"
+            @click="emit('edit', { op: 'rotate', id: current.id, angle: 90 })"
+          >
+            <RotateCw />
+          </button>
+          <button title="移除家具" :disabled="busy" @click="emit('edit', { op: 'remove', id: current.id })">
+            <Trash2 />
+          </button>
+        </template>
+        <button @click="emit('select', '')" title="取消选择">
           <X />
         </button>
       </div>
-      <span class="hint" v-else
-        ><MousePointer2 />{{ zoom > 100 ? '拖动画布平移' : '点击家具可指定调整对象' }}</span
+      <span class="hint" v-else-if="!ghost && !placing"
+        ><MousePointer2 />{{ zoom > 100 ? '拖动画布平移' : '拖动家具摆放，点击可旋转或移除' }}</span
       >
-      <small class="unit">单位 mm</small>
+      <small class="unit" v-if="!ghost && !placing">单位 mm</small>
     </template>
   </section>
 </template>

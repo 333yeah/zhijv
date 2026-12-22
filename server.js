@@ -2,6 +2,8 @@ import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
 import { extname } from 'node:path'
 import { initial, exportPlan, selectable, restorePlan } from './drawing.js'
+import { change } from './layout.js'
+import { readProject } from './import.js'
 import { chat } from './agent.js'
 
 const sessions = new Map()
@@ -13,6 +15,7 @@ function checkpoint(s) {
 const view = (s) => ({
   items: selectable(s.list),
   canUndo: !!s.undo.length,
+  previous: s.undo.length ? selectable(s.undo.at(-1).list) : null,
   history: s.history,
   configured: !!process.env.DEEPSEEK_API_KEY,
 })
@@ -28,7 +31,7 @@ setInterval(() => {
   for (const [key, s] of sessions) if (!s.busy && Date.now() - s.time > 4 * 3600000) sessions.delete(key)
 }, 600000).unref()
 
-createServer(async (req, res) => {
+export const server = createServer(async (req, res) => {
   const path = new URL(req.url, 'http://localhost').pathname
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader('Cache-Control', 'no-store')
@@ -59,7 +62,7 @@ createServer(async (req, res) => {
     req.setEncoding('utf8')
     for await (const part of req) {
       raw += part
-      if (raw.length > (path === '/apply' ? 16384 : 4096)) return fail(413, '请求太长')
+      if (raw.length > (path === '/import' ? 262144 : 16384)) return fail(413, '请求太长')
     }
     data = JSON.parse(raw)
   } catch {
@@ -69,7 +72,15 @@ createServer(async (req, res) => {
   if (typeof key !== 'string' || !/^[-a-f0-9]{36}$/.test(key)) return fail(400, '会话无效')
   if (!sessions.has(key)) {
     if (sessions.size >= 200) return fail(429, '会话过多')
-    sessions.set(key, fresh())
+    const created = fresh()
+    if (data.resume && path !== '/reset') {
+      try {
+        created.list = restorePlan(data.resume)
+      } catch {
+        return fail(400, '无法恢复此标签页的布局，请打开新标签页加载备份')
+      }
+    }
+    sessions.set(key, created)
   }
   const s = sessions.get(key)
   s.time = Date.now()
@@ -81,7 +92,24 @@ createServer(async (req, res) => {
       return fail(500, '导出失败')
     }
   }
-  if (path === '/apply') {
+  if (path === '/import') {
+    try {
+      const parsed = readProject(data.document)
+      res.setHeader('Content-Type', 'application/json')
+      return res.end(JSON.stringify(parsed))
+    } catch (e) {
+      return fail(400, e instanceof TypeError ? '无法识别户型数据' : e.message)
+    }
+  }
+  if (path === '/edit') {
+    try {
+      const { next } = change(s.list, data.actions)
+      checkpoint(s)
+      s.list = next
+    } catch (e) {
+      return fail(400, e.message)
+    }
+  } else if (path === '/apply') {
     try {
       const next = restorePlan(data.items)
       checkpoint(s)
@@ -110,24 +138,23 @@ createServer(async (req, res) => {
     const emit = (obj) => res.write(JSON.stringify(obj) + '\n')
     try {
       emit({ step: '正在理解需求' })
-      const { next, log, reply } = await chat(
+      const { reply } = await chat(
         s.list,
         s.history,
         text,
         data.selected,
         emit,
         undefined,
-        data.readOnly === true,
+        true,
         data.simulation,
       )
-      if (log.length) checkpoint(s)
-      s.list = next
+      // All model calls are previews. Only explicit user actions write the drawing.
       s.history = [
         ...s.history,
         { role: 'user', content: text },
         { role: 'assistant', content: reply },
       ].slice(-30)
-      emit({ ...view(s), log })
+      emit({ ...view(s), log: [] })
     } catch (e) {
       emit({
         error: /^(DeepSeek|请在服务端|未找到|模型未)/.test(e.message)
@@ -143,4 +170,5 @@ createServer(async (req, res) => {
   } else if (path !== '/state') return fail(404, '未知操作')
   res.setHeader('Content-Type', 'application/json')
   res.end(JSON.stringify(view(s)))
-}).listen(Number(process.env.PORT || 3000), process.env.HOST || '0.0.0.0')
+})
+if (import.meta.main) server.listen(Number(process.env.PORT || 3000), process.env.HOST || '0.0.0.0')

@@ -1,5 +1,5 @@
 import { doorSpecs } from './spatial.js'
-import { options, simulate, summary, modes, places, scenarios, widths } from './simulation.js'
+import { options, simulate, summary, modes, places, scenarios } from './simulation.js'
 import { selectable } from './drawing.js'
 import { catalog, change, describe, rooms, blocked, inspect, measure } from './layout.js'
 
@@ -12,7 +12,7 @@ const tools = [
   {
     name: 'simulate_life',
     description:
-      '只读模拟生活动线。scene: daily 日常起居，night 夜间如厕，party 多人聚餐，custom 单条路线（指定 from,to）。view: routes 动线，heat 人流热力图，stress 空间压力测试，quality 空间评分与家具使用区。width是通行直径毫米，可选500/650/800。起终点编码 ' +
+      '只读模拟生活动线。scene: daily 日常起居，night 夜间如厕，party 多人聚餐，custom 单条路线（指定 from,to）。view: routes 动线，heat 人流热力图，stress 空间压力测试，quality 空间评分与家具使用区。width是通行直径毫米，范围500到1200。speed为步速米/秒。起终点编码 ' +
       JSON.stringify(places),
     parameters: {
       type: 'object',
@@ -27,7 +27,9 @@ const tools = [
           ),
         },
         view: { type: 'string', enum: Object.keys(modes) },
-        width: { type: 'integer', enum: widths },
+        width: { type: 'integer', minimum: 500, maximum: 1200 },
+        speed: { type: 'number', minimum: 0.3, maximum: 2.5 },
+        heatLimit: { type: 'integer', minimum: 1, maximum: 500 },
         from: { type: 'string', enum: Object.keys(places) },
         to: { type: 'string', enum: Object.keys(places) },
       },
@@ -47,7 +49,7 @@ const tools = [
   {
     name: 'check_collisions',
     description:
-      '只读检测。默认检查碰撞。试摆或比较方案时传入与 edit_layout 相同的 actions，自动对原图和候选进行完整生活模拟，可同时指定场景与宽度。每次基于原图一次性提交试摆，绝不修改图纸。',
+      '生成候选布局或检查碰撞。传 actions 试摆。move的dx,dy为相对位移，x,y为绝对中心；rotate的angle为顺时针增量；add用key和坐标或near,side,gap；remove用id。自动对原图和候选进行完整生活模拟，可同时指定场景与宽度。每次基于原图一次性提交试摆，绝不修改图纸。',
     parameters: { type: 'object', properties: {} },
   },
   {
@@ -85,7 +87,7 @@ schema('check_collisions').properties = {
   actions: schema('edit_layout').properties.actions,
 }
 
-const prompt = `你是智居，中文住宅家具布局助手。每轮先用get_layout了解当前真实状态。问距离必须调用measure_distance，不要用box估算，mm是边缘净距，centerMm为中心距。回答测距问题时同时给出净距、水平距离horizontalMm和竖直距离verticalMm，后二者为净距线段在两轴的绝对分量。fixed为true的浴缸、洗手台和马桶只能选中和测距，禁止编辑。墙面用wall或方向。问碰撞、是否挡门、能否移动必须调用check_collisions，门的blocked矩形是开门扇区的外包框，不可仅凭框判断碰撞，假设操作只预检，禁止调用edit_layout。仅在用户明确要求实际修改时才调用edit_layout。检查或测量后用简短中文回答，不要声称能保证安全。只调整可编辑家具，墙门窗厨卫固定。坐标单位毫米，向右和向下为正，1厘米=10毫米，角度单位度。box和房间为[左,上,右,下]，x,y是含旋转后家具中心，0°朝下。通道和卫生间不可放置。尽量留出通道，避开门、橱柜和其他家具。沙发前加茶几务必用 {"op":"add","key":"coffee","near":"沙发实际id","side":"front","gap":300}，用户指定间距时用指定值代替300，系统按沙发移动后坐标自动算位置。用户给目标但没给坐标时，自主计算并提交可行方案，不要只给建议。未经要求不增删，不改其他家具。明确指定距离或方向时严格遵守，若无法执行说明原因并询问；自由选位冲突时换位置重试。多件变更一次提交。成功后系统自动结束本轮。对象歧义时优先使用当前选中家具或最近对话，否则询问。仅在不需修改或无法完成时用短句回答，不得虚构操作成功。`
+const prompt = `你是智居，中文住宅家具布局助手。每轮先用get_layout了解当前真实状态。问距离必须调用measure_distance，不要用box估算，mm是边缘净距，centerMm为中心距。回答测距问题时同时给出净距、水平距离horizontalMm和竖直距离verticalMm，后二者为净距线段在两轴的绝对分量。fixed为true的浴缸、洗手台和马桶只能选中和测距，禁止编辑。墙面用wall或方向。问碰撞、是否挡门、能否移动必须调用check_collisions，门的blocked矩形是开门扇区的外包框，不可仅凭框判断碰撞，假设操作只预检。检查或测量后用简短中文回答，不要声称能保证安全。只调整可编辑家具，墙门窗厨卫固定。坐标单位毫米，向右和向下为正，1厘米=10毫米，角度单位度。box和房间为[左,上,右,下]，x,y是含旋转后家具中心，0°朝下。通道和卫生间不可放置。尽量留出通道，避开门、橱柜和其他家具。沙发前加茶几务必用 {"op":"add","key":"coffee","near":"沙发实际id","side":"front","gap":300}，用户指定间距时用指定值代替300，系统按沙发移动后坐标自动算位置。用户给目标但没给坐标时，自主计算并提交可行方案，不要只给建议。未经要求不增删，不改其他家具。明确指定距离或方向时严格遵守，若无法执行说明原因并询问；自由选位冲突时换位置重试。多件变更一次提交。成功后系统自动结束本轮。对象歧义时优先使用当前选中家具或最近对话，否则询问。仅在不需修改或无法完成时用短句回答，不得虚构操作成功。`
 
 async function deepseek(messages, readOnly) {
   if (!process.env.DEEPSEEK_API_KEY) throw Error('请在服务端配置 DEEPSEEK_API_KEY')
@@ -160,7 +162,7 @@ function trialReport(log, actions, before, after) {
       after.quality.warnings +
       ' 处。' +
       (after.issues.length ? '仍有冲突，' + after.issues.join('、') + '。' : '') +
-      '可在「方案对比」里查看并应用。',
+      '请在候选方案中确认应用。',
   )
   return lines.join('\n')
 }
@@ -184,7 +186,7 @@ export async function chat(list, history, text, selected, emit, ask = deepseek, 
         prompt +
         simulationPrompt +
         (readOnly
-          ? '本轮为只读预检。所有调整都用 check_collisions 的 actions 参数进行试摆，告知试摆结果和当前图纸未改变。'
+          ? '当前为候选方案模式，所有调整请求（包括明确要求执行）都用 check_collisions 的 actions 参数生成试摆，禁止直接修改，确认由用户在界面操作。回答纯分析问题时无需强调预检。'
           : ''),
     },
     ...history.slice(-10),
@@ -193,14 +195,18 @@ export async function chat(list, history, text, selected, emit, ask = deepseek, 
   let read = false,
     report = ''
   for (let round = 0; round < 5; round++) {
-    const msg = await ask(messages, readOnly)
+    let msg
+    try {
+      msg = await ask(messages, readOnly)
+    } catch (error) {
+      if (report) return { next: list, log: [], reply: report }
+      throw error
+    }
     if (!msg.tool_calls?.length)
       return {
         next: list,
         log: [],
-        reply:
-          report ||
-          (readOnly ? '仅预检 · 图纸未更改。\n' : '') + (msg.content || '请补充家具和希望调整的位置。'),
+        reply: report || msg.content || '请补充家具和希望调整的位置。',
       }
     messages.push(msg)
     const edits = []

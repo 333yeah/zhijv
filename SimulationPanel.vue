@@ -2,7 +2,7 @@
 import { computed, watch, ref } from 'vue'
 import { ArrowRight, CircleAlert, Footprints, Pause, Play, Settings2 } from '@lucide/vue'
 import { defaults, ruleLabels } from './spatial'
-import { scenarios, places, widths, traffic, HEAT_LIMIT } from './simulation'
+import { scenarios, places, widths, traffic, options } from './simulation'
 const props = defineProps(['result', 'focus', 'motion'])
 const emit = defineEmits(['update', 'focus', 'motion', 'chat'])
 const r = computed(() => props.result)
@@ -43,6 +43,12 @@ function updateNumber(key, name, input, min, max) {
   input.value = value
   emit('update', { [key]: { ...r.value[key], [name]: value } })
 }
+function setNumber(key, input, min, max, scale = 1) {
+  const value = Math.min(max, Math.max(min, input.valueAsNumber || min))
+  const next = Math.round(value * scale * (key === 'speed' ? 10 : 1)) / (key === 'speed' ? 10 : 1)
+  input.value = next / scale
+  emit('update', { [key]: next })
+}
 </script>
 <template>
   <div class="sim-panel" ref="scroller">
@@ -77,6 +83,40 @@ function updateNumber(key, name, input, min, max) {
         {{ w / 10 }} cm
       </button>
     </div>
+    <details class="notes params">
+      <summary>自定义模拟参数 · {{ r.width / 10 }} cm · {{ r.speed }} m/s</summary>
+      <label class="param"
+        >通行宽度（50–120 cm）<input
+          aria-label="自定义通行宽度"
+          type="number"
+          min="50"
+          max="120"
+          step=".1"
+          :value="r.width / 10"
+          @change="setNumber('width', $event.target, 50, 120, 10)"
+      /></label>
+      <label class="param"
+        >步速（0.3–2.5 m/s）<input
+          aria-label="步速"
+          type="number"
+          min="0.3"
+          max="2.5"
+          step=".1"
+          :value="r.speed"
+          @change="setNumber('speed', $event.target, 0.3, 2.5)"
+      /></label>
+      <label class="param"
+        >绝对热度上限（1–500 次）<input
+          aria-label="绝对热度上限"
+          type="number"
+          min="1"
+          max="500"
+          :value="r.heatLimit"
+          @change="setNumber('heatLimit', $event.target, 1, 500)"
+      /></label>
+      <div>可达行程共需约 {{ r.seconds }} 秒。步速只影响用时和动画。</div>
+      <button @click="emit('update', { ...options(), view: r.view })">恢复默认模拟参数</button>
+    </details>
     <div class="score-row">
       <button @click="emit('update', { view: 'quality' })">
         空间质量 <strong>{{ r.quality.score }}</strong> / 100
@@ -85,6 +125,10 @@ function updateNumber(key, name, input, min, max) {
     </div>
     <template v-if="r.view === 'quality'">
       <div class="quality-table">
+        <div class="score-status">
+          <b>{{ r.quality.score }} 分</b> {{ r.tripsOk }} / {{ r.total }} 次可达 ·
+          {{ r.issues.length }} 处碰撞
+        </div>
         <div v-for="f in r.quality.factors" :key="f.label">
           <span>{{ f.label }}</span><progress :max="f.max" :value="f.points" /><b
             >{{ f.points }} / {{ f.max }}</b
@@ -146,7 +190,7 @@ function updateNumber(key, name, input, min, max) {
       }}
       <small
         >{{
-          r.heatMode === 'absolute' ? '固定色阶，达到 ' + HEAT_LIMIT + ' 次显示红色' : '色阶随本图峰值变化'
+          r.heatMode === 'absolute' ? '固定色阶，达到 ' + r.heatLimit + ' 次显示红色' : '色阶随本图峰值变化'
         }}。指向图纸查看估计次数。</small
       >
     </div>

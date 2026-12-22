@@ -110,7 +110,7 @@ const conflicts = computed(() =>
             <animateMotion
               :key="r.points.join(' ')"
               :path="'M' + r.points.join(' L')"
-              :dur="Math.max(2, r.meters) + 's'"
+              :dur="Math.max(0.25, r.meters / result.speed) + 's'"
               repeatCount="indefinite"
             />
           </circle>

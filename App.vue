@@ -2,6 +2,8 @@
 import { ref, computed, nextTick, onMounted } from 'vue'
 import {
   ArrowUp,
+  ChartNoAxesColumn,
+  Columns2,
   FolderOpen,
   ArrowUpRight,
   Download,
@@ -18,6 +20,8 @@ import {
   X,
   Box,
 } from '@lucide/vue'
+import Furniture from './Furniture.vue'
+import { recoveryKey, changedIds } from './projects'
 import Library from './Library.vue'
 import Plan from './Plan.vue'
 import SimulationPanel from './SimulationPanel.vue'
@@ -36,7 +40,58 @@ const draft = ref(''),
   thread = ref(),
   confirmReset = ref(false)
 const analysis = ref(null),
-  readOnly = ref(false)
+  assets = ref(false),
+  placing = ref(''),
+  angle = ref(0),
+  compare = ref(false)
+function choose(key = '') {
+  placing.value = key
+  angle.value = 0
+  if (key) selected.value = ''
+  error.value = ''
+}
+function showAssets(value) {
+  assets.value = value
+  choose()
+  if (!value) scroll()
+}
+function openLibrary(before = false) {
+  compare.value = before
+  error.value = ''
+  library.value = true
+}
+function score() {
+  configure({ view: 'quality' })
+  showSimulation(true)
+}
+function backup() {
+  try {
+    localStorage.setItem(
+      recoveryKey,
+      JSON.stringify({
+        id: 'auto',
+        name: '最近自动备份',
+        items: layout.value.items,
+        settings: settings.value,
+      }),
+    )
+  } catch {
+    error.value = '浏览器存储不可用，请下载项目备份。'
+  }
+}
+async function edit(actionData) {
+  if (busy.value) return
+  const ok = await action('edit', { actions: [actionData] })
+  if (ok) {
+    selected.value = actionData.op === 'remove' ? '' : changed.value[0] || ''
+    placing.value = ''
+  }
+}
+async function parseProject(document) {
+  const r = await request('import', { document })
+  return r.json()
+}
+
 function restoreSettings() {
   try {
     return options(JSON.parse(sessionStorage.simulationSettings))
@@ -55,22 +110,23 @@ function discard() {
   preview.value = null
   library.value = false
 }
-async function apply(items) {
-  await action('apply', { items: items.filter((i) => !i.fixed) })
-  if (!error.value) {
+async function apply(items, savedSettings) {
+  const ok = await action('apply', { items: items.filter((i) => !i.fixed) })
+  if (ok) {
+    if (savedSettings) configure(savedSettings)
     discard()
     showSimulation(true)
+    backup()
   }
 }
 const doorKey = computed(() => JSON.stringify(settings.value.doorAngles))
 const grid = computed(() =>
   buildGrid(layout.value.items, doorStates(layout.value.items, JSON.parse(doorKey.value))),
 )
-const simulation = computed(() =>
-  simActive.value && layout.value.items.length
-    ? simulate(layout.value.items, settings.value, grid.value)
-    : null,
+const metrics = computed(() =>
+  layout.value.items.length ? simulate(layout.value.items, settings.value, grid.value) : null,
 )
+const simulation = computed(() => (simActive.value ? metrics.value : null))
 function configure(patch) {
   const switched = patch.scene && patch.scene !== settings.value.scene
   settings.value = options({ ...settings.value, ...(switched ? { frequencies: null } : {}), ...patch })
@@ -78,6 +134,7 @@ function configure(patch) {
   focus.value = -1
 }
 function showSimulation(active, details = active) {
+  showAssets(false)
   simActive.value = active
   panel.value = details
   selected.value = ''
@@ -91,10 +148,6 @@ const samples = [
 
   [Table2, '试摆餐桌上移 25 厘米，对比 65 厘米通行效果'],
 ]
-function sample(label) {
-  if (label.startsWith('试摆')) readOnly.value = true
-  send(label)
-}
 const target = computed(() => layout.value.items.find((i) => i.id === selected.value))
 function showChat() {
   panel.value = false
@@ -105,10 +158,15 @@ async function scroll() {
   thread.value.scrollTop = thread.value.scrollHeight
 }
 async function request(path, data = {}) {
+  // Rehydrate a tab after an idle server session expires. The server ignores
+  // this snapshot for live sessions and validates it before first use.
+  const resume = layout.value.items.length
+    ? layout.value.items.filter((i) => !i.fixed)
+    : JSON.parse(sessionStorage.zhijvDrawing || 'null')
   const r = await fetch('/' + path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ session, ...data }),
+    body: JSON.stringify({ session, resume, ...data }),
   })
   if (!r.ok) throw Error((await r.json()).error)
   return r
@@ -118,10 +176,7 @@ async function action(path, data = {}) {
   busy.value = true
   error.value = ''
   confirmReset.value = false
-  if (path === 'reset') {
-    readOnly.value = false
-    configure(options())
-  }
+
   try {
     const r = await request(path, data)
     if (path === 'export') {
@@ -131,15 +186,21 @@ async function action(path, data = {}) {
       a.click()
       setTimeout(() => URL.revokeObjectURL(a.href), 10000)
     } else {
+      const before = layout.value.items
       layout.value = await r.json()
+      sessionStorage.zhijvDrawing = JSON.stringify(layout.value.items.filter((i) => !i.fixed))
+      if (path === 'reset') configure(options())
+      placing.value = ''
       preview.value = null
       analysis.value = null
       focus.value = -1
       selected.value = ''
-      changed.value = []
+      changed.value = path === 'state' ? [] : changedIds(before, layout.value.items)
+      if (['edit', 'undo'].includes(path)) backup()
       steps.value = []
       await scroll()
     }
+    return true
   } catch (e) {
     error.value = e.message
   } finally {
@@ -160,7 +221,6 @@ async function send(text) {
     const r = await request('chat', {
       text,
       selected: selected.value,
-      readOnly: readOnly.value,
       simulation: settings.value,
     })
     let buffer = ''
@@ -171,20 +231,19 @@ async function send(text) {
         const event = JSON.parse(line)
         if (event.error) throw Error(event.error)
         if (event.items) {
-          const output = event.log.length ? null : steps.value.findLast((s) => s.analysis)?.analysis
+          const trial = steps.value.findLast((s) => s.preview)?.preview
+          const output = trial ? null : steps.value.findLast((s) => s.analysis)?.analysis
           if (output?.mode === 'simulation') {
             configure(output.settings)
             showSimulation(true, false)
           } else if (output) showSimulation(false)
           analysis.value = output?.mode === 'simulation' ? null : output || null
-          const trial = steps.value.findLast((s) => s.preview)?.preview
-          if (event.log.length) preview.value = null
-          else if (trial) {
+          if (trial) {
             preview.value = trial
-            configure(trial.settings)
+            openLibrary()
           }
           layout.value = event
-          changed.value = event.log.map((i) => i.id)
+
           pending.value = ''
           selected.value = ''
         } else steps.value.push(event)
@@ -227,7 +286,7 @@ onMounted(() => action('state'))
     <div class="actions">
       <button
         :disabled="busy || !layout.items.length"
-        @click="library = true"
+        @click="openLibrary()"
         title="方案库"
         aria-label="方案库"
       >
@@ -245,6 +304,11 @@ onMounted(() => action('state'))
   <main>
     <Plan
       :items="layout.items"
+      :busy="busy"
+      :placing="placing"
+      :angle="angle"
+      @edit="edit"
+      @cancel="choose()"
       :analysis="analysis"
       :simulation="simulation"
       :focus="focus"
@@ -257,6 +321,31 @@ onMounted(() => action('state'))
       @error="error = $event"
     />
     <aside>
+      <nav v-if="!simulation" class="side-tabs">
+        <button :aria-pressed="!assets" @click="showAssets(false)"><Sparkles />布局助手</button>
+        <button :aria-pressed="assets" @click="showAssets(true)"><Sofa />家具素材库</button>
+      </nav>
+      <div class="summary-bar" v-if="metrics && (!simulation || layout.previous)">
+        <button @click="score" title="查看空间质量评分">
+          <ChartNoAxesColumn />空间质量 <strong>{{ metrics.quality.score }}</strong><small>/ 100</small>
+        </button>
+        <button v-if="layout.previous" :disabled="busy" @click="openLibrary(true)">
+          <Columns2 />修改前后对比
+        </button>
+        <small v-else>{{ metrics.quality.warnings }} 处使用受限</small>
+      </div>
+      <div class="error" v-if="error && !library">
+        {{ error }}<button @click="error = ''"><X /></button>
+      </div>
+      <Furniture
+        v-if="assets && !simulation"
+        :placing="placing"
+        :angle="angle"
+        :busy="busy"
+        @choose="choose"
+        @rotate="angle = (angle + 90) % 360"
+      />
+
       <nav v-if="simulation" class="side-tabs">
         <button :aria-pressed="panel" @click="panel = true"><Activity />模拟设置</button>
         <button :aria-pressed="!panel" @click="showChat"><Sparkles />布局助手</button>
@@ -271,21 +360,14 @@ onMounted(() => action('state'))
         @motion="motion = !motion"
         @chat="showChat"
       />
-      <div v-show="!panel || !simulation" class="chat-area">
-        <div v-if="!simulation" class="heading">
-          <Sparkles />布局助手
-          <small
-            ><em :class="{ offline: !layout.configured }" />
-            {{ layout.configured ? 'DeepSeek' : '等待配置' }}</small
-          >
-        </div>
+      <div v-show="!assets && (!panel || !simulation)" class="chat-area">
         <div class="thread" ref="thread">
           <div v-if="!layout.history.length && !pending" class="welcome">
             <div class="avatar"><Sparkles /></div>
             <h2>想怎么调整你的家？</h2>
-            <p>我可以调整家具、检查碰撞，还能模拟生活动线，找出通行受阻的位置。</p>
+            <p>告诉我想调整的地方，预览布局和评分变化，确认后再应用。</p>
             <h4>试试这些指令</h4>
-            <button v-for="[icon, label] in samples" :key="label" :disabled="busy" @click="sample(label)">
+            <button v-for="[icon, label] in samples" :key="label" :disabled="busy" @click="send(label)">
               <component :is="icon" />{{ label }}<ArrowUpRight />
             </button>
           </div>
@@ -318,10 +400,7 @@ onMounted(() => action('state'))
           </template>
         </div>
         <div class="compose">
-          <div class="error" v-if="error">
-            {{ error }}<button @click="error = ''"><X /></button>
-          </div>
-          <button class="show-preview" v-if="preview && !busy" @click="library = true">
+          <button class="show-preview" v-if="preview && !busy" @click="openLibrary()">
             试摆已就绪 · 方案对比 <ArrowUpRight />
           </button>
           <div class="field">
@@ -332,7 +411,7 @@ onMounted(() => action('state'))
               v-model="draft"
               rows="2"
               maxlength="500"
-              :placeholder="readOnly ? '输入想试摆的方案，不会改图…' : '描述你想调整的布局…'"
+              placeholder="描述你想调整的布局…"
               aria-label="输入布局需求"
               @keydown.enter.exact="
                 (e) => {
@@ -344,16 +423,9 @@ onMounted(() => action('state'))
               "
             />
             <div>
-              <button
-                class="preflight"
-                title="仅检查可行性，不修改图纸"
-                :aria-pressed="readOnly"
-                :disabled="busy"
-                @click="readOnly = !readOnly"
-              >
-                <Check v-if="readOnly" />仅预检</button
-              ><small>Enter 发送</small
-              ><button class="primary" :disabled="busy || !draft.trim()" title="发送" @click="send(draft)">
+              <span class="preflight"><Check />确认后应用</span
+              ><small>{{ layout.configured ? 'DeepSeek' : '等待配置' }}</small>
+              <button class="primary" :disabled="busy || !draft.trim()" title="发送" @click="send(draft)">
                 <ArrowUp />
               </button>
             </div>
@@ -368,6 +440,9 @@ onMounted(() => action('state'))
     :busy="busy"
     :error="error"
     :preview="preview"
+    :previous="layout.previous"
+    :compare="compare"
+    :parseProject="parseProject"
     :settings="settings"
     @apply="apply"
     @close="library = false"
@@ -376,7 +451,7 @@ onMounted(() => action('state'))
   <div class="modal" v-if="confirmReset" @click.self="confirmReset = false">
     <section role="dialog">
       <h3>恢复原始布局？</h3>
-      <p>当前会话的修改和聊天记录将清空。</p>
+      <p>当前会话的修改和聊天记录将清空。方案库中的备份会保留。</p>
       <button @click="confirmReset = false">取消</button
       ><button class="primary" @click="action('reset')">确认重置</button>
     </section>

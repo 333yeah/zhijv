@@ -227,7 +227,9 @@ export function options(input = {}) {
   if (
     ![scene, view, from, to].every((v) => typeof v === 'string') ||
     !Object.hasOwn(scenarios, scene) ||
-    !widths.includes(width) ||
+    !Number.isInteger(width) ||
+    width < 500 ||
+    width > 1200 ||
     !Object.hasOwn(modes, view)
   )
     throw Error('请选择有效场景、宽度和视图')
@@ -262,7 +264,18 @@ export function options(input = {}) {
     90,
   )
   const rules = { ...defaults, ...bounded(input.rules, Object.keys(defaults), 100, 2000) }
-  return { scene, width, from, to, view, frequencies, heatMode, doorAngles, rules }
+  const speed = input.speed ?? 1,
+    heatLimit = input.heatLimit ?? HEAT_LIMIT
+  if (
+    !Number.isFinite(speed) ||
+    speed < 0.3 ||
+    speed > 2.5 ||
+    !Number.isInteger(heatLimit) ||
+    heatLimit < 1 ||
+    heatLimit > 500
+  )
+    throw Error('行走速度或热度上限超出范围')
+  return { scene, width, from, to, view, frequencies, heatMode, doorAngles, rules, speed, heatLimit }
 }
 // Each grid is immutable for its lifetime. Switching display mode, width or
 // frequency can reuse every previously solved route on that same grid.
@@ -287,39 +300,41 @@ export function simulate(items, input = {}, grid) {
     config.frequencies?.[i] ?? n,
   ])
   const anchors = Object.fromEntries(Object.keys(places).map((k) => [k, anchor(items, k)]))
-  const profiles = widths.map((w) => {
-    const stops = Object.fromEntries(Object.entries(anchors).map(([k, a]) => [k, stand(grid, a, w)]))
-    const routes = trips.map(([a, b, count], index) => {
-      const start = stops[a],
-        end = stops[b]
-      const cells = cachedPath(grid, start, end, w)
-      const name = places[a] + ' → ' + places[b]
-      const missing = [a, b].find((k) => !anchors[k]),
-        invalid = [a, b].find((k) => stops[k] < 0)
-      const reason = missing
-        ? places[missing] + '缺少设施'
-        : invalid
-          ? places[invalid] + '附近无落脚点'
-          : !cells.length
-            ? '通道受阻'
-            : ''
-      const points = cells.map(point)
-      let mm = 0
-      for (let i = 1; i < points.length; i++)
-        mm += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1])
-      return {
-        name,
-        count,
-        color: colors[index],
-        cells,
-        points,
-        reason,
-        meters: reason ? null : Math.round(mm / 10) / 100,
-        ends: [start, end].filter((i) => i >= 0).map(point),
-      }
+  const profiles = [...new Set([...widths, width])]
+    .sort((a, b) => a - b)
+    .map((w) => {
+      const stops = Object.fromEntries(Object.entries(anchors).map(([k, a]) => [k, stand(grid, a, w)]))
+      const routes = trips.map(([a, b, count], index) => {
+        const start = stops[a],
+          end = stops[b]
+        const cells = cachedPath(grid, start, end, w)
+        const name = places[a] + ' → ' + places[b]
+        const missing = [a, b].find((k) => !anchors[k]),
+          invalid = [a, b].find((k) => stops[k] < 0)
+        const reason = missing
+          ? places[missing] + '缺少设施'
+          : invalid
+            ? places[invalid] + '附近无落脚点'
+            : !cells.length
+              ? '通道受阻'
+              : ''
+        const points = cells.map(point)
+        let mm = 0
+        for (let i = 1; i < points.length; i++)
+          mm += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1])
+        return {
+          name,
+          count,
+          color: colors[index],
+          cells,
+          points,
+          reason,
+          meters: reason ? null : Math.round(mm / 10) / 100,
+          ends: [start, end].filter((i) => i >= 0).map(point),
+        }
+      })
+      return { width: w, routes, passed: routes.filter((r) => !r.reason).length }
     })
-    return { width: w, routes, passed: routes.filter((r) => !r.reason).length }
-  })
   for (const profile of profiles) {
     profile.routes.forEach((route, i) => {
       const [a, b] = trips[i]
@@ -345,6 +360,7 @@ export function simulate(items, input = {}, grid) {
     tripsOk,
     total: trips.reduce((n, t) => n + t[2], 0),
     meters: Math.round(meters * 10) / 10,
+    seconds: Math.round(meters / config.speed),
     issues: inspect(items).map((i) => i.message),
   }
   result.quality = quality(result)
@@ -428,7 +444,7 @@ export function traffic(result) {
     field,
     max,
     peak: peak < 0 ? null : { area, x, y },
-    limit: result.heatMode === 'absolute' ? HEAT_LIMIT : max,
+    limit: result.heatMode === 'absolute' ? result.heatLimit : max,
   }
   heatCache.set(result, heat)
   return heat
@@ -456,6 +472,9 @@ export function summary(result) {
   const heat = traffic(result)
   return {
     scene: scenarios[scene].name,
+    speed: result.speed,
+    seconds: result.seconds,
+    heatLimit: result.heatLimit,
     width,
     passed,
     tripsOk,

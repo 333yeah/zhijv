@@ -1,31 +1,91 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
-import { X, Trash2, BookmarkPlus, ArrowRight } from '@lucide/vue'
-import { modes, scenarios, simulate, traffic, HEAT_LIMIT } from './simulation'
-import { offset, objects } from './layout'
+import { X, Trash2, BookmarkPlus, ArrowRight, Upload, Download } from '@lucide/vue'
+import { modes, scenarios, simulate, traffic, options } from './simulation'
+import { archiveKey, recoveryKey, changedIds, project } from './projects'
+import { offset, objects, footprint } from './layout'
 import FlowLayer from './FlowLayer.vue'
-const props = defineProps(['items', 'preview', 'settings', 'busy', 'error'])
+const props = defineProps([
+  'items',
+  'preview',
+  'settings',
+  'busy',
+  'error',
+  'previous',
+  'compare',
+  'parseProject',
+])
 const emit = defineEmits(['close', 'apply', 'discard'])
-const key = 'zhijv.plans.v1'
+const key = archiveKey
+const saved = ref(null),
+  incoming = ref(null),
+  uploading = ref(false),
+  file = ref(null),
+  restoreSettings = ref(true)
+function download(p) {
+  const url = URL.createObjectURL(
+    new Blob([JSON.stringify(project(p.items, p.settings || props.settings), null, 2)], {
+      type: 'application/json',
+    }),
+  )
+  const link = document.createElement('a')
+  link.href = url
+  link.download = '智居-' + p.name + '.zhijv.json'
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 5000)
+}
+async function load(e) {
+  const source = e.target.files[0]
+  if (!source) return
+  notice.value = ''
+  e.target.value = ''
+  uploading.value = true
+  try {
+    if (source.size > 250000) throw Error('文件超过 250 KB')
+    const data = await props.parseProject(JSON.parse(await source.text()))
+    incoming.value = { id: 'import', name: source.name.slice(0, 60), ...data }
+    left.value = 'now'
+    right.value = 'import'
+    notice.value = '已载入预览，确认应用后才会更改当前图纸。'
+  } catch (e) {
+    notice.value = e instanceof SyntaxError ? '文件不是有效的 JSON。' : e.message
+  } finally {
+    uploading.value = false
+  }
+}
+
 const plans = ref([]),
   notice = ref(''),
   name = ref(''),
   removeId = ref(''),
   paths = ref(),
   dialog = ref()
-const left = ref('now'),
-  right = ref(props.preview ? 'preview' : '')
+const left = ref(props.compare ? 'before' : 'now'),
+  right = ref(props.compare ? 'now' : props.preview ? 'preview' : '')
 const choices = computed(() => [
   { id: 'now', name: '当前图纸', items: props.items },
-  ...(props.preview ? [{ id: 'preview', name: 'AI 试摆', items: props.preview.items }] : []),
+  ...(props.preview
+    ? [{ id: 'preview', name: 'AI 试摆', items: props.preview.items, settings: props.preview.settings }]
+    : []),
+  ...(props.previous ? [{ id: 'before', name: '上次修改前', items: props.previous }] : []),
+  ...[incoming.value, saved.value].filter(Boolean),
   ...plans.value,
 ])
 const chosen = (id) => choices.value.find((p) => p.id === id)
-const view = ref(props.settings.view)
+const view = ref('layout')
+const highlights = computed(() => (other.value ? changedIds(current.value.items, other.value.items) : []))
+const chosenSettings = computed(() => {
+  const trial = [current.value, other.value].find((p) => p?.id === 'preview')
+  if (trial) return trial.settings
+  return restoreSettings.value
+    ? other.value?.settings || current.value?.settings || props.settings
+    : props.settings
+})
+
 const current = computed(() => chosen(left.value)),
   other = computed(() => chosen(right.value))
-const a = computed(() => simulate(current.value.items, props.settings))
-const b = computed(() => other.value && simulate(other.value.items, props.settings))
+const a = computed(() => simulate(current.value.items, chosenSettings.value))
+const b = computed(() => other.value && simulate(other.value.items, chosenSettings.value))
 const columns = computed(() =>
   [current.value, other.value].filter(Boolean).map((p, i) => {
     const result = i ? b.value : a.value
@@ -74,6 +134,9 @@ onMounted(async () => {
       !rows.every(
         (p) =>
           p &&
+          typeof p.id === 'string' &&
+          /^[-a-f0-9]{36}$/.test(p.id) &&
+          typeof p.name === 'string' &&
           Array.isArray(p.items) &&
           p.items.every(
             (i) => i && Object.hasOwn(objects, i.key) && [i.x, i.y, i.angle].every(Number.isInteger),
@@ -81,8 +144,22 @@ onMounted(async () => {
       )
     )
       throw Error()
-    plans.value = rows
-    right.value = props.preview ? 'preview' : rows[0]?.id || ''
+    plans.value = rows.map((p) => ({ ...p, settings: p.settings ? options(p.settings) : null }))
+    const previousSave = JSON.parse(localStorage.getItem(recoveryKey) || 'null')
+    if (
+      previousSave?.id === 'auto' &&
+      Array.isArray(previousSave.items) &&
+      previousSave.items.every(
+        (i) =>
+          i &&
+          typeof i.key === 'string' &&
+          Object.hasOwn(objects, i.key) &&
+          [i.x, i.y, i.angle].every(Number.isInteger),
+      ) &&
+      changedIds(previousSave.items, props.items).length
+    )
+      saved.value = { ...previousSave, settings: options(previousSave.settings) }
+    if (!right.value) right.value = saved.value?.id || rows[0]?.id || (props.previous ? 'before' : '')
   } catch {
     notice.value = '无法读取本机方案，请检查浏览器存储。'
   }
@@ -105,9 +182,14 @@ function save(candidate) {
     return
   }
   const id = crypto.randomUUID()
-  const row = { id, name: title, items: candidate ? props.preview.items : props.items }
+  const row = {
+    id,
+    name: title,
+    items: candidate ? props.preview.items : props.items,
+    settings: candidate ? props.preview.settings : props.settings,
+  }
   if (!store([row, ...plans.value])) return
-  if (!right.value || candidate) right.value = id
+  if (!right.value) right.value = id
   name.value = ''
   notice.value = '已保存「' + title + '」'
 }
@@ -117,7 +199,10 @@ function remove(id) {
     return
   }
   if (!store(plans.value.filter((p) => p.id !== id))) return
-  if (left.value === id) left.value = 'now'
+  if (left.value === id) {
+    left.value = 'now'
+    if (right.value === 'now') right.value = choices.value.find((p) => p.id !== 'now')?.id || ''
+  }
   if (right.value === id) right.value = choices.value.find((p) => p.id !== left.value)?.id || ''
   removeId.value = ''
   notice.value = '方案已删除'
@@ -135,11 +220,21 @@ function pick(side, id) {
 <template>
   <dialog ref="dialog" class="library" aria-label="方案库" @cancel.prevent="emit('close')">
     <div class="library-top">
-      <h3>方案库</h3>
+      <h3>{{ compare ? '修改前后对比' : preview ? 'AI 候选方案' : '方案库' }}</h3>
       <span>保存在此浏览器 · {{ plans.length }} 份</span
       ><button title="关闭方案库" @click="emit('close')"><X /></button>
     </div>
     <div class="library-form">
+      <input
+        ref="file"
+        hidden
+        type="file"
+        accept=".opencalque,.json"
+        aria-label="载入户型文件"
+        @change="load"
+      />
+      <button @click="file.click()" :disabled="uploading"><Upload />加载户型</button>
+      <button @click="download(choices[0])"><Download />下载项目</button>
       <input v-model="name" maxlength="32" placeholder="方案名称" aria-label="方案名称" />
       <button @click="save(false)"><BookmarkPlus />保存当前</button>
       <button v-if="preview" @click="save(true)">保存试摆</button>
@@ -147,8 +242,15 @@ function pick(side, id) {
     </div>
     <p role="status" v-if="error || notice">{{ error || notice }}</p>
     <div class="library-meta">
-      {{ scenarios[settings.scene].name }} · {{ settings.width / 10 }} cm · 同一组模拟设置
+      {{ scenarios[chosenSettings.scene].name }} · {{ chosenSettings.width / 10 }} cm ·
+      {{ chosenSettings.speed }} m/s
+      <label v-if="left !== 'preview' && right !== 'preview' && (other?.settings || current?.settings)"
+        ><input type="checkbox" v-model="restoreSettings" />使用{{
+          other?.settings ? '右' : '左'
+        }}侧保存参数对比及应用</label
+      >
       <select aria-label="对比视图" v-model="view">
+        <option value="layout">家具变化</option>
         <option v-for="(title, k) in modes" :value="k">{{ title }}</option>
       </select>
     </div>
@@ -176,7 +278,7 @@ function pick(side, id) {
         </div>
         <svg v-if="paths" viewBox="-200 -200 12400 9400" class="thumb">
           <rect width="12000" height="9000" fill="#f8f4ed" />
-          <g v-html="paths.open" />
+          <g v-html="view === 'layout' ? paths.base : paths.open" />
           <g
             v-for="item in p.items.filter((v) => !v.fixed)"
             :key="item.id"
@@ -195,14 +297,25 @@ function pick(side, id) {
             "
             v-html="paths[item.key]"
           />
-          <FlowLayer :result="r" :focus="-1" :motion="false" />
+          <g
+            v-if="view === 'layout'"
+            :stroke="i ? '#007e68' : '#d75b1e'"
+            :fill="i ? '#10bd96' : '#fb995a'"
+            stroke-width="48"
+            fill-opacity=".28"
+          >
+            <template v-for="obj in p.items.filter((obj) => highlights.includes(obj.id))" :key="obj.id">
+              <polygon v-for="poly in footprint(obj)" :points="poly.join(' ')" />
+            </template>
+          </g>
+          <FlowLayer v-else :result="r" :focus="-1" :motion="false" />
         </svg>
         <div class="metric">
           <span>可达路线 {{ r.passed }} / {{ r.routes.length }}</span
           ><span>可达行程 {{ r.tripsOk }} / {{ r.total }}</span
           ><span>{{ r.meters }} m</span>
         </div>
-        <div class="metric">
+        <div class="metric" style="flex-wrap: wrap">
           <span v-for="profile in r.profiles"
             >{{ profile.width / 10 }} cm · {{ profile.passed }} / {{ profile.routes.length }}</span
           >
@@ -223,14 +336,23 @@ function pick(side, id) {
           </div>
           <div v-for="issue in r.issues">{{ issue }}</div>
         </details>
-        <button class="primary" v-if="p.id !== 'now'" :disabled="busy" @click="emit('apply', p.items)">
-          应用此方案 <ArrowRight />
-        </button>
+        <div v-if="p.id !== 'now'" class="plan-actions">
+          <button :title="'下载' + p.name" @click="download(p)"><Download /></button>
+          <button
+            class="primary"
+            :disabled="busy || uploading"
+            @click="emit('apply', p.items, chosenSettings)"
+          >
+            {{ p.id === 'preview' ? '确认应用 AI 方案' : p.id === 'before' ? '恢复修改前' : '应用此方案' }}
+            <ArrowRight />
+          </button>
+        </div>
       </article>
     </div>
     <p>
-      {{ other ? '累计步行仅统计可达行程。' : '保存布局或在聊天中开启「仅预检」试摆，即可并排对比。'
-      }}{{ view === 'heat' ? '两侧使用固定 0–' + HEAT_LIMIT + ' 次色阶。' : '' }}应用后可撤销。
+      <span v-if="view === 'layout' && other">橙色标出左侧差异，绿色标出右侧差异。</span>
+      {{ other ? '累计步行仅统计可达行程。' : '可加载智居项目 JSON 或本站导出的 .opencalque 图纸。'
+      }}{{ view === 'heat' ? '两侧使用固定 0–' + chosenSettings.heatLimit + ' 次色阶。' : '' }}应用后可撤销。
     </p>
   </dialog>
 </template>
@@ -361,6 +483,28 @@ p {
   .metric {
     gap: 2px;
     font-size: 11px;
+  }
+}
+.plan-actions {
+  display: flex;
+  gap: 6px;
+}
+.library-form input:not([type='file']) {
+  flex: 1;
+  min-width: 116px;
+}
+.library-meta input {
+  vertical-align: middle;
+}
+.library-top h3 {
+  white-space: nowrap;
+}
+@media (max-width: 600px) {
+  .library-form button {
+    font-size: 12px;
+  }
+  .library-top span {
+    font-size: 10px;
   }
 }
 </style>
