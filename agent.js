@@ -1,9 +1,25 @@
-import { catalog, change, describe, rooms, blocked } from './layout.js'
+import { catalog, change, describe, rooms, blocked, inspect, measure } from './layout.js'
 
 const tools = [
   {
     name: 'get_layout',
     description: '读取当前房间、家具坐标、禁放区和可添加的家具。每轮先调用。',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'measure_distance',
+    description:
+      '量取家具到另一家具、所在房间墙面、门开启区或橱柜的最短直线净距（mm）。id为起点家具id。target为另一家具id，或 wall 最近墙面、left 左墙、right 右墙、top 上墙、bottom 下墙、主卧门、儿童房门、次卧门、书房门、橱柜。',
+    parameters: {
+      type: 'object',
+      properties: { id: { type: 'string' }, target: { type: 'string' } },
+      required: ['id', 'target'],
+    },
+  },
+  {
+    name: 'check_collisions',
+    description:
+      '只读检测。默认检查当前全屋碰撞，传入与 edit_layout 相同的 actions 可预检假设变动，不会修改图纸。',
     parameters: { type: 'object', properties: {} },
   },
   {
@@ -35,9 +51,12 @@ const tools = [
   },
 ].map((fn) => ({ type: 'function', function: fn }))
 
-const prompt = `你是智居，中文住宅家具布局助手。每轮先用get_layout了解当前真实状态。只调整可编辑家具，墙门窗厨卫固定。坐标单位毫米，向右和向下为正，1厘米=10毫米，角度单位度。box和房间为[左,上,右,下]，x,y是含旋转后家具中心，0°朝下。通道和卫生间不可放置。尽量留出通道，避开门、橱柜和其他家具。沙发前加茶几务必用 {"op":"add","key":"coffee","near":"沙发实际id","side":"front","gap":300}，系统按沙发移动后坐标自动算位置。用户给目标但没给坐标时，自主计算并提交可行方案，不要只给建议。未经要求不增删，不改其他家具。明确指定距离或方向时严格遵守，若无法执行说明原因并询问；自由选位冲突时换位置重试。多件变更一次提交。成功后系统自动结束本轮。对象歧义时优先使用当前选中家具或最近对话，否则询问。仅在不需修改或无法完成时用短句回答，不得虚构操作成功。`
+const schema = (name) => tools.find((t) => t.function.name === name).function.parameters
+schema('check_collisions').properties.actions = schema('edit_layout').properties.actions
 
-async function deepseek(messages) {
+const prompt = `你是智居，中文住宅家具布局助手。每轮先用get_layout了解当前真实状态。问距离必须调用measure_distance，不要用box估算，mm是边缘净距，centerMm为中心距。墙面用wall或方向。问碰撞、是否挡门、能否移动必须调用check_collisions，门的blocked矩形是开门扇区的外包框，不可仅凭框判断碰撞，假设操作只预检，禁止调用edit_layout。仅在用户明确要求实际修改时才调用edit_layout。检查或测量后用简短中文回答，不要声称能保证安全。只调整可编辑家具，墙门窗厨卫固定。坐标单位毫米，向右和向下为正，1厘米=10毫米，角度单位度。box和房间为[左,上,右,下]，x,y是含旋转后家具中心，0°朝下。通道和卫生间不可放置。尽量留出通道，避开门、橱柜和其他家具。沙发前加茶几务必用 {"op":"add","key":"coffee","near":"沙发实际id","side":"front","gap":300}，用户指定间距时用指定值代替300，系统按沙发移动后坐标自动算位置。用户给目标但没给坐标时，自主计算并提交可行方案，不要只给建议。未经要求不增删，不改其他家具。明确指定距离或方向时严格遵守，若无法执行说明原因并询问；自由选位冲突时换位置重试。多件变更一次提交。成功后系统自动结束本轮。对象歧义时优先使用当前选中家具或最近对话，否则询问。仅在不需修改或无法完成时用短句回答，不得虚构操作成功。`
+
+async function deepseek(messages, readOnly) {
   if (!process.env.DEEPSEEK_API_KEY) throw Error('请在服务端配置 DEEPSEEK_API_KEY')
   const response = await fetch('https://api.deepseek.com/chat/completions', {
     method: 'POST',
@@ -46,7 +65,7 @@ async function deepseek(messages) {
     body: JSON.stringify({
       model: process.env.DEEPSEEK_MODEL || 'deepseek-flash',
       messages,
-      tools,
+      tools: readOnly ? tools.filter((t) => t.function.name !== 'edit_layout') : tools,
       temperature: 0.1,
       max_tokens: 1200,
       thinking: { type: 'disabled' },
@@ -59,17 +78,28 @@ async function deepseek(messages) {
   return msg
 }
 
-export async function chat(list, history, text, selected, emit, ask = deepseek) {
+export async function chat(list, history, text, selected, emit, ask = deepseek, readOnly = false) {
   const messages = [
-    { role: 'system', content: prompt },
+    {
+      role: 'system',
+      content:
+        prompt +
+        (readOnly
+          ? '本轮为只读预检。所有调整都用 check_collisions 的 actions 参数进行试摆，告知试摆结果和当前图纸未改变。'
+          : ''),
+    },
     ...history.slice(-10),
     { role: 'user', content: text + '\n当前选中 id：' + (list.find((i) => i.id === selected)?.id || '无') },
   ]
   let read = false
   for (let round = 0; round < 5; round++) {
-    const msg = await ask(messages)
+    const msg = await ask(messages, readOnly)
     if (!msg.tool_calls?.length)
-      return { next: list, log: [], reply: msg.content || '请补充家具和希望调整的位置。' }
+      return {
+        next: list,
+        log: [],
+        reply: (readOnly ? '仅预检 · 图纸未更改。\n' : '') + (msg.content || '请补充家具和希望调整的位置。'),
+      }
     messages.push(msg)
     const edits = []
     let error
@@ -90,7 +120,33 @@ export async function chat(list, history, text, selected, emit, ask = deepseek) 
             })),
           }
           emit({ step: '已读取户型 · ' + list.length + ' 件家具', tool: 'get_layout' })
+        } else if (call.function.name === 'measure_distance' && read) {
+          const { id, target } = JSON.parse(call.function.arguments)
+          result = measure(list, id, target)
+          emit({
+            tool: 'measure_distance',
+            step: result.name + ' → ' + result.label + ' · ' + result.mm + ' mm',
+            analysis: { mode: 'distance', id, target },
+          })
+        } else if (call.function.name === 'check_collisions' && read) {
+          const { actions } = JSON.parse(call.function.arguments)
+          let candidate = list
+          if (actions?.length) {
+            try {
+              candidate = change(list, actions).next
+            } catch (e) {
+              result = { preview: true, accepted: false, error: e.message }
+            }
+          }
+          if (!result) result = { preview: !!actions?.length, accepted: true, issues: inspect(candidate) }
+          emit({
+            tool: 'check_collisions',
+            step:
+              result.error || (result.preview ? '试摆后' : '全屋') + ' · ' + result.issues.length + ' 处冲突',
+            analysis: !result.preview ? { mode: 'check' } : undefined,
+          })
         } else if (call.function.name === 'edit_layout' && read) {
+          if (readOnly) throw Error('仅预检模式不能修改图纸，请用 check_collisions 预检')
           const { actions } = JSON.parse(call.function.arguments)
           edits.push(...actions)
         } else throw Error('请先调用 get_layout')
@@ -102,7 +158,7 @@ export async function chat(list, history, text, selected, emit, ask = deepseek) 
     if (edits.length && !error) {
       try {
         const { next, log } = change(list, edits)
-        emit({ step: '已通过边界与重叠检查', tool: 'edit_layout', actions: edits })
+        emit({ step: '已通过本轮家具边界与重叠检查', tool: 'edit_layout', actions: edits })
         const describeEdit = (i, index) => {
           const a = edits[index]
           if (i.op === 'remove') return '已移除' + i.name

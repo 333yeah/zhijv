@@ -93,7 +93,15 @@ createServer(async (req, res) => {
     const emit = (obj) => res.write(JSON.stringify(obj) + '\n')
     try {
       emit({ step: '正在理解需求' })
-      const { next, log, reply } = await chat(s.list, s.history, text, data.selected, emit)
+      const { next, log, reply } = await chat(
+        s.list,
+        s.history,
+        text,
+        data.selected,
+        emit,
+        undefined,
+        data.readOnly === true,
+      )
       if (log.length) {
         s.undo.push({ list: s.list, history: s.history })
         if (s.undo.length > 30) s.undo.shift()

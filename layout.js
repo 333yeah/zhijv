@@ -1,3 +1,4 @@
+import { rect, transform, envelope, overlap, clearance } from './geometry.js'
 // OpenCalque stores the rotated local origin. Tools use the centre in world mm.
 export const catalog = {
   sofa: ['转角沙发', 'arch.sofa.corner', 2600, 1800],
@@ -70,32 +71,150 @@ export function fromHouse(doc) {
   }
   return list
 }
-export function bounds({ key, x, y, angle }) {
-  const [, , w, h] = catalog[key],
-    a = (angle * Math.PI) / 180
-  const c = Math.abs(Math.cos(a)),
-    s = Math.abs(Math.sin(a))
-  const u = Math.ceil((w * c + h * s) / 2 - 1e-8),
-    v = Math.ceil((h * c + w * s) / 2 - 1e-8)
-  return [x - u, y - v, x + u, y + v]
+// Footprints are specified in local coordinates relative to the editor centre.
+export function localParts(key) {
+  const [, , w, h] = catalog[key]
+  if (key === 'sofa') return [rect(-1300, -900, 1300, 0), rect(-1300, 0, -400, 900)]
+  if (key === 'dining')
+    return [
+      rect(-900, -450, 900, 450),
+      ...[-600, 0, 600].flatMap((x) => [
+        rect(x - 225, -955, x + 225, -500),
+        rect(x - 225, 500, x + 225, 955),
+      ]),
+    ]
+  return [rect(-w / 2, -h / 2, w / 2, h / 2)]
 }
+export const footprint = (item) => transform(localParts(item.key), item)
+export function bounds(item) {
+  const [l, t, r, b] = envelope(footprint(item))
+  return [Math.floor(l + 1e-7), Math.floor(t + 1e-7), Math.ceil(r - 1e-7), Math.ceil(b - 1e-7)]
+}
+
+// Door geometry follows the hinges and swing direction in house.opencalque.
+// 64 chords approximate a quarter circle to within 0.07 mm at radius 850.
+export const fixtures = blocked.map(([name, l, t, r, b]) => {
+  if (name === '橱柜') return { name, parts: [rect(l, t, r, b)] }
+  const down = name === '书房门',
+    y = down ? t : b
+  const arc = Array.from({ length: 65 }, (_, i) => {
+    const a = (i * Math.PI) / 128
+    return [l + (r - l) * Math.cos(a), y + (down ? 1 : -1) * (r - l) * Math.sin(a)]
+  })
+  return { name, parts: [[[l, y], ...arc]] }
+})
 export function describe(item) {
   const [l, t, r, b] = bounds(item)
   const room = rooms.find(([, x, y, u, v]) => l >= x && t >= y && r <= u && b <= v)?.[0]
   return { ...item, name: catalog[item.key][0], room, box: [l, t, r, b] }
 }
+function issuesFor(item, others) {
+  const { room, name, id } = describe(item),
+    shape = footprint(item)
+  const issues = []
+  const report = (target, message) => issues.push({ id, name, room, target, message })
+  if (!room || room === '卫生间') report('boundary', name + '越过房间边界或进入禁放区')
+  for (const f of fixtures) {
+    if (overlap(shape, f.parts))
+      report(f.name, name + '与' + f.name + (f.name.endsWith('门') ? '开启范围' : '') + '重叠')
+  }
+  for (const other of others) {
+    if (overlap(shape, footprint(other))) report(other.id, name + '与' + catalog[other.key][0] + '重叠')
+  }
+  return issues
+}
+export function inspect(list) {
+  return list.flatMap((item, i) => issuesFor(item, list.slice(i + 1)))
+}
 function validate(item, list) {
-  const {
-    room,
-    box: [l, t, r, b],
-  } = describe(item)
-  if (!room || room === '卫生间') throw Error('越过房间边界或进入禁放区，请向房间内部调整')
-  const obstacles = [
-    ...blocked,
-    ...list.filter((i) => i.id !== item.id).map((i) => [catalog[i.key][0], ...bounds(i)]),
-  ]
-  const hit = obstacles.find(([, x, y, u, v]) => l < u && r > x && t < v && b > y)
-  if (hit) throw Error('与' + hit[0] + '重叠，请重新选位')
+  const hit = issuesFor(
+    item,
+    list.filter((i) => i.id !== item.id),
+  )[0]
+  if (hit) throw Error(hit.message + '，请重新选位')
+}
+
+// Split the room faces at door openings. The living area is open to the hallway.
+function walls(room) {
+  const [, l, t, r, b] = rooms.find(([name]) => name === room)
+  const sides = {
+    left: [
+      [
+        [l, t],
+        [l, b],
+      ],
+    ],
+    right: [
+      [
+        [r, t],
+        [r, b],
+      ],
+    ],
+    top: [
+      [
+        [l, t],
+        [r, t],
+      ],
+    ],
+    bottom: [
+      [
+        [l, b],
+        [r, b],
+      ],
+    ],
+  }
+  const door = blocked.find(([name]) => name === room + '门')
+  if (door) {
+    const y = room === '书房' ? t : b
+    sides[y === t ? 'top' : 'bottom'] = [
+      [
+        [l, y],
+        [door[1], y],
+      ],
+      [
+        [door[3], y],
+        [r, y],
+      ],
+    ]
+  }
+  if (room === '客餐厅')
+    sides.top = [
+      [
+        [3800, t],
+        [r, t],
+      ],
+    ]
+  return sides
+}
+export const wallNames = { left: '左墙', right: '右墙', top: '上墙', bottom: '下墙', wall: '最近墙面' }
+export function measure(list, id, target) {
+  const a = list.find((i) => i.id === id),
+    b = list.find((i) => i.id === target)
+  if (!a || a === b) throw Error('请选择两个不同的对象')
+  const first = describe(a),
+    fixture = fixtures.find((f) => f.name === target)
+  let parts, label
+  if (b) {
+    parts = footprint(b)
+    label = catalog[b.key][0]
+  } else if (fixture) {
+    parts = fixture.parts
+    label = fixture.name + (fixture.name.endsWith('门') ? '开启范围' : '')
+  } else if (Object.hasOwn(wallNames, target) && first.room) {
+    const sides = walls(first.room)
+    parts = target === 'wall' ? Object.values(sides).flat() : sides[target]
+    label = wallNames[target]
+  } else throw Error('请选择有效家具、墙面或固定设施')
+  const result = clearance(footprint(a), parts)
+  return {
+    ...result,
+    id,
+    target,
+    name: first.name,
+    label,
+    mm: Math.round(result.mm * 10) / 10,
+    ...(b ? { centerMm: Math.round(Math.hypot(a.x - b.x, a.y - b.y) * 10) / 10 } : {}),
+  }
 }
 // Place against the bounding box of the reference after its earlier moves.
 export function adjacent(item, anchor, side, gap = 300) {
