@@ -1,10 +1,18 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, watch, ref } from 'vue'
 import { ArrowRight, CircleAlert, Footprints, Pause, Play, Settings2 } from '@lucide/vue'
-import { scenarios, places, widths, traffic } from './simulation'
+import { defaults, ruleLabels } from './spatial'
+import { scenarios, places, widths, traffic, HEAT_LIMIT } from './simulation'
 const props = defineProps(['result', 'focus', 'motion'])
 const emit = defineEmits(['update', 'focus', 'motion', 'chat'])
 const r = computed(() => props.result)
+const scroller = ref()
+watch(
+  () => r.value.view,
+  () => {
+    scroller.value.scrollTop = 0
+  },
+)
 const heat = computed(() => traffic(r.value))
 function frequency(i, input) {
   const frequencies = r.value.routes.map((route) => route.count)
@@ -16,9 +24,28 @@ function endpoint(key, value) {
   const other = key === 'from' ? 'to' : 'from'
   emit('update', { [key]: value, ...(r.value[other] === value ? { [other]: r.value[key] } : {}) })
 }
+const highlighted = computed(() => r.value.routes[props.focus])
+const barriers = computed(() =>
+  r.value.routes
+    .map((route, i) => ({ ...route, i }))
+    .filter(
+      (route, i, list) =>
+        route.reason &&
+        list.findIndex(
+          (other) =>
+            other.reason &&
+            (other.pinch?.pair.join() ?? other.reason) === (route.pinch?.pair.join() ?? route.reason),
+        ) === i,
+    ),
+)
+function updateNumber(key, name, input, min, max) {
+  const value = Math.min(max, Math.max(min, Math.round(input.valueAsNumber || 0)))
+  input.value = value
+  emit('update', { [key]: { ...r.value[key], [name]: value } })
+}
 </script>
 <template>
-  <div class="sim-panel">
+  <div class="sim-panel" ref="scroller">
     <div class="sim-title"><Settings2 />生活场景</div>
     <div class="scenes">
       <button
@@ -50,7 +77,42 @@ function endpoint(key, value) {
         {{ w / 10 }} cm
       </button>
     </div>
-    <div v-if="r.view === 'stress'" class="comparison">
+    <div class="score-row">
+      <button @click="emit('update', { view: 'quality' })">
+        空间质量 <strong>{{ r.quality.score }}</strong> / 100
+      </button>
+      <small>{{ r.quality.blocked }} 次受阻 · {{ r.quality.warnings }} 处使用受限</small>
+    </div>
+    <template v-if="r.view === 'quality'">
+      <div class="quality-table">
+        <div v-for="f in r.quality.factors" :key="f.label">
+          <span>{{ f.label }}</span><progress :max="f.max" :value="f.points" /><b
+            >{{ f.points }} / {{ f.max }}</b
+          >
+          <small>{{ f.detail }}</small>
+        </div>
+      </div>
+      <div class="sim-title">家具使用区 <small>橙色表示受限，仅提示</small></div>
+      <div v-if="!r.quality.warnings" class="sim-explain">当前未发现使用区受限。</div>
+      <div v-for="z in r.zones.filter((z) => z.hits.length)" :key="z.id + z.label" class="zone-row">
+        <span>{{ z.room }} · {{ z.name }}{{ z.label }} {{ z.mm }} mm</span>受 {{ z.hits.join('、') }} 影响
+      </div>
+      <details class="notes">
+        <summary>调整经验预留值（mm）</summary>
+        <label v-for="(label, k) in ruleLabels" class="param"
+          >{{ label }}
+          <input
+            type="number"
+            min="100"
+            max="2000"
+            :value="r.rules[k]"
+            @change="updateNumber('rules', k, $event.target, 100, 2000)"
+          />
+        </label>
+        <button @click="emit('update', { rules: defaults })">恢复预留值</button>
+      </details>
+    </template>
+    <div v-else-if="r.view === 'stress'" class="comparison">
       <div class="sim-title">压力测试 <small>可达路线数</small></div>
       <button v-for="p in r.profiles" :key="p.width" @click="emit('update', { width: p.width })">
         {{ p.width / 10 }} cm
@@ -70,8 +132,50 @@ function endpoint(key, value) {
       </div>
     </div>
     <div class="hotspot" v-if="r.view === 'heat'">
-      {{ heat.peak ? '最高频区域 · ' + heat.peak.area : '暂无可达行程'
-      }}<small>按场景次数叠加，不代表实际拥堵</small>
+      <div class="profile">
+        <button
+          v-for="(title, mode) in { relative: '相对热度', absolute: '绝对热度' }"
+          :aria-pressed="r.heatMode === mode"
+          @click="emit('update', { heatMode: mode })"
+        >
+          {{ title }}
+        </button>
+      </div>
+      {{
+        heat.peak ? '最高频区域 · ' + heat.peak.area + ' · ' + heat.max.toFixed(1) + ' 次' : '暂无可达行程'
+      }}
+      <small
+        >{{
+          r.heatMode === 'absolute' ? '固定色阶，达到 ' + HEAT_LIMIT + ' 次显示红色' : '色阶随本图峰值变化'
+        }}。指向图纸查看估计次数。</small
+      >
+    </div>
+    <div v-for="b in barriers" :key="b.i" class="barrier">
+      <button @click="emit('focus', b.i)">
+        {{ b.pinch ? b.pinch.pair.join(' ↔ ') : b.name }} <ArrowRight />
+      </button>
+      <span v-if="b.pinch"
+        >参考净宽 {{ b.pinch.mm }} mm，差 {{ b.pinch.deficit }} mm。{{ b.pinch.hint }}。</span
+      >
+      <span v-else>{{ b.reason }}，请检查站位和沿途障碍。</span>
+    </div>
+    <details class="notes doors">
+      <summary>门扇开度 · {{ r.doors.filter((d) => d.angle < 90).length }} 扇未全开</summary>
+      <label v-for="d in r.doors" :key="d.name" class="param"
+        >{{ d.name }}
+        <input
+          type="number"
+          min="0"
+          max="90"
+          :value="d.requested"
+          @change="updateNumber('doorAngles', d.name, $event.target, 0, 90)"
+        />°
+        <span>模拟 {{ d.angle }}° · {{ d.mm }} mm</span>
+      </label>
+      <button @click="emit('update', { doorAngles: {} })">恢复自动开门</button>
+    </details>
+    <div v-for="d in r.doors.filter((d) => d.obstacle)" class="warning">
+      <CircleAlert />{{ d.name }}受{{ d.obstacle }}阻挡，最多开至 {{ d.angle }}°，有效净宽 {{ d.mm }} mm。
     </div>
     <div class="sim-title">
       <Footprints />路线明细
@@ -102,21 +206,18 @@ function endpoint(key, value) {
         恢复默认次数
       </button>
     </div>
-    <div v-if="r.passed < r.routes.length && r.view === 'stress'" class="sim-explain">
-      红叉标出 50 cm 参考路线上的疑似窄点。没有参考路线时，标出可定位的受阻路线端点。
+    <div v-if="highlighted" class="sim-explain">
+      {{ highlighted.name }} · {{ highlighted.reason || '可通行' }}
+      <template v-if="highlighted.gap"
+        ><br />{{ highlighted.reason ? '参考路径' : '沿途' }}净宽 {{ highlighted.gap.mm }} mm ·
+        {{ highlighted.gap.pair.join(' ↔ ') }}</template
+      >
     </div>
-    <div v-if="focus >= 0 && r.routes[focus].reason" class="warning">
-      {{ r.routes[focus].reason }}。<template v-if="r.routes[focus].pinch"
-        >参考路线在{{ r.routes[focus].pinch.area }}附近偏窄。</template
-      >请检查家具位置和通行宽度。
-    </div>
-    <div v-if="r.issues.length" class="warning">
-      <CircleAlert />{{ r.issues.join('；') }}。路线按门已打开计算。
-    </div>
+    <div v-if="r.issues.length" class="warning"><CircleAlert />{{ r.issues.join('；') }}。</div>
     <details class="notes">
       <summary>如何计算？</summary>
-      每条路线从设施旁的站位出发，在 5 cm
-      网格上绕开家具和墙体。次数为每个场景假设的单向通行次数，累计步行仅计入可达行程。压力测试比较不同宽度下的通行能力，未模拟轮椅转弯、多人避让或门扇运动。
+      使用 25 mm 网格绕开墙体、家具和门扇，门厚假设为 40
+      mm。净宽取沿途识别到的障碍边界间距。红叉标记参考路径窄点或可定位的端点，单处改善后仍需复测。累计距离只含可达行程，热度按假设次数叠加。评分用于同一场景下比较方案，不作安全认证。未模拟多人避让或轮椅转弯。
     </details>
     <button class="ask" @click="emit('chat')">向布局助手询问这个场景 <ArrowRight /></button>
   </div>

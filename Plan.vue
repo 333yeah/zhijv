@@ -1,9 +1,10 @@
 <script setup>
 import FlowLayer from './FlowLayer.vue'
-import { modes, scenarios } from './simulation'
+import { modes, scenarios, COLS, ROWS, STEP, traffic } from './simulation'
 import { ref, computed, onMounted, watch } from 'vue'
 import {
   Route,
+  ChartNoAxesColumn,
   Flame,
   Activity,
   Minus,
@@ -129,12 +130,27 @@ function scale(n) {
 }
 let drag
 function start(e) {
+  sample(e)
   if (zoom.value <= 100) return
   drag = [e.clientX, e.clientY, ...pan.value]
   drag.push(e.target.closest('[data-id]')?.dataset.id || '')
   e.currentTarget.setPointerCapture(e.pointerId)
 }
+const heatAt = ref(null)
+const heat = computed(() => (props.simulation?.view === 'heat' ? traffic(props.simulation) : null))
+watch(heat, () => (heatAt.value = null))
+function sample(e) {
+  if (!heat.value) return
+  const matrix = e.currentTarget.querySelector('svg')?.getScreenCTM()
+  if (!matrix) return
+  const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(matrix.inverse())
+  const x = Math.round(p.x / STEP),
+    y = Math.round(p.y / STEP)
+  heatAt.value =
+    x >= 0 && y >= 0 && x < COLS && y < ROWS ? Math.round(heat.value.field[y * COLS + x] * 10) / 10 : null
+}
 function move(e) {
+  sample(e)
   if (!drag) return
   const rect = e.currentTarget.getBoundingClientRect()
   pan.value = [e.clientX, e.clientY].map((v, i) => {
@@ -158,7 +174,9 @@ function finish(e) {
           :aria-pressed="simulation.view === k"
           @click="emit('configure', { view: k })"
         >
-          <component :is="{ routes: Route, heat: Flame, stress: Activity }[k]" />{{ label }}
+          <component
+            :is="{ routes: Route, heat: Flame, stress: Activity, quality: ChartNoAxesColumn }[k]"
+          />{{ label }}
         </button>
       </div>
     </template>
@@ -190,6 +208,7 @@ function finish(e) {
       @wheel.prevent="scale(zoom + Math.sign(-$event.deltaY) * 10)"
       @pointerdown="start"
       @pointermove="move"
+      @pointerleave="heatAt = null"
       @pointerup="finish"
       @pointercancel="drag = null"
       :class="{ grab: zoom > 100 }"
@@ -230,7 +249,7 @@ function finish(e) {
           <rect width="12000" height="9000" fill="url(#tile)" />
           <path d="M0 0H12000V4000H0Z M8400 5200H12000V9000H8400Z" fill="url(#wood)" />
           <rect x="3800" width="2600" height="4000" fill="url(#bath)" />
-          <g v-html="paths.base" />
+          <g v-html="simulation ? paths.open : paths.base" />
         </g>
         <g
           v-for="i in items"
@@ -308,7 +327,13 @@ function finish(e) {
       <button @click="emit('panel')">
         {{ scenarios[simulation.scene].name }} · {{ simulation.width / 10 }} cm
       </button>
-      <span v-if="simulation.view === 'heat'" class="heat-key">低频 <b /> 高频</span>
+      <span v-if="simulation.view === 'heat'" class="heat-key"
+        >0 <b /> {{ Math.round(heat.limit * 10) / 10 }}{{ simulation.heatMode === 'absolute' ? '+' : '' }} 次
+        <strong v-if="heatAt !== null">此处 {{ heatAt }}</strong></span
+      >
+      <span v-else-if="simulation.view === 'quality'" class="stress-key"
+        ><i />可用<i />受限 · {{ simulation.quality.score }} 分</span
+      >
       <span v-else-if="simulation.view === 'stress'" class="stress-key"
         ><i />入户可达<i />偏窄<i />不连通</span
       >

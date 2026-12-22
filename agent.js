@@ -1,3 +1,4 @@
+import { doorSpecs } from './spatial.js'
 import { options, simulate, summary, modes, places, scenarios, widths } from './simulation.js'
 import { selectable } from './drawing.js'
 import { catalog, change, describe, rooms, blocked, inspect, measure } from './layout.js'
@@ -11,12 +12,20 @@ const tools = [
   {
     name: 'simulate_life',
     description:
-      '只读模拟生活动线。scene: daily 日常起居，night 夜间如厕，party 多人聚餐，custom 单条路线（指定 from,to）。view: routes 动线，heat 人流热力图，stress 空间压力测试。width是通行直径毫米，可选500/650/800。起终点编码 ' +
+      '只读模拟生活动线。scene: daily 日常起居，night 夜间如厕，party 多人聚餐，custom 单条路线（指定 from,to）。view: routes 动线，heat 人流热力图，stress 空间压力测试，quality 空间评分与家具使用区。width是通行直径毫米，可选500/650/800。起终点编码 ' +
       JSON.stringify(places),
     parameters: {
       type: 'object',
       properties: {
         scene: { type: 'string', enum: Object.keys(scenarios) },
+        heatMode: { type: 'string', enum: ['absolute', 'relative'] },
+        doorAngles: {
+          type: 'object',
+          description: '模拟门扇开度，单位度，关闭为0，全开为90',
+          properties: Object.fromEntries(
+            doorSpecs.map(([name]) => [name, { type: 'integer', minimum: 0, maximum: 90 }]),
+          ),
+        },
         view: { type: 'string', enum: Object.keys(modes) },
         width: { type: 'integer', enum: widths },
         from: { type: 'string', enum: Object.keys(places) },
@@ -38,7 +47,7 @@ const tools = [
   {
     name: 'check_collisions',
     description:
-      '只读检测。默认检查当前全屋碰撞，传入与 edit_layout 相同的 actions 可预检假设变动，不会修改图纸。',
+      '只读检测。默认检查碰撞。试摆或比较方案时传入与 edit_layout 相同的 actions，自动对原图和候选进行完整生活模拟，可同时指定场景与宽度。每次基于原图一次性提交试摆，绝不修改图纸。',
     parameters: { type: 'object', properties: {} },
   },
   {
@@ -71,7 +80,10 @@ const tools = [
 ].map((fn) => ({ type: 'function', function: fn }))
 
 const schema = (name) => tools.find((t) => t.function.name === name).function.parameters
-schema('check_collisions').properties.actions = schema('edit_layout').properties.actions
+schema('check_collisions').properties = {
+  ...schema('simulate_life').properties,
+  actions: schema('edit_layout').properties.actions,
+}
 
 const prompt = `你是智居，中文住宅家具布局助手。每轮先用get_layout了解当前真实状态。问距离必须调用measure_distance，不要用box估算，mm是边缘净距，centerMm为中心距。回答测距问题时同时给出净距、水平距离horizontalMm和竖直距离verticalMm，后二者为净距线段在两轴的绝对分量。fixed为true的浴缸、洗手台和马桶只能选中和测距，禁止编辑。墙面用wall或方向。问碰撞、是否挡门、能否移动必须调用check_collisions，门的blocked矩形是开门扇区的外包框，不可仅凭框判断碰撞，假设操作只预检，禁止调用edit_layout。仅在用户明确要求实际修改时才调用edit_layout。检查或测量后用简短中文回答，不要声称能保证安全。只调整可编辑家具，墙门窗厨卫固定。坐标单位毫米，向右和向下为正，1厘米=10毫米，角度单位度。box和房间为[左,上,右,下]，x,y是含旋转后家具中心，0°朝下。通道和卫生间不可放置。尽量留出通道，避开门、橱柜和其他家具。沙发前加茶几务必用 {"op":"add","key":"coffee","near":"沙发实际id","side":"front","gap":300}，用户指定间距时用指定值代替300，系统按沙发移动后坐标自动算位置。用户给目标但没给坐标时，自主计算并提交可行方案，不要只给建议。未经要求不增删，不改其他家具。明确指定距离或方向时严格遵守，若无法执行说明原因并询问；自由选位冲突时换位置重试。多件变更一次提交。成功后系统自动结束本轮。对象歧义时优先使用当前选中家具或最近对话，否则询问。仅在不需修改或无法完成时用短句回答，不得虚构操作成功。`
 
@@ -97,11 +109,73 @@ async function deepseek(messages, readOnly) {
   return msg
 }
 
+function describeEdit(i, a) {
+  if (i.op === 'remove') return '已移除' + i.name
+  if (i.op === 'rotate')
+    return i.name + '已' + (a.angle < 0 ? '逆' : '顺') + '时针旋转 ' + Math.abs(a.angle) + '°'
+  if (i.op === 'add') return '已在' + i.room + '添加' + i.name
+  if (a.x !== undefined || a.y !== undefined)
+    return i.name + '已移至' + i.room + ' (' + i.x + ', ' + i.y + ') mm'
+  const delta = (n, left, right) =>
+    n ? '向' + (n < 0 ? left : right) + '移动 ' + Math.abs(n) / 10 + ' 厘米' : ''
+  return i.name + '已' + [delta(a.dx, '左', '右'), delta(a.dy, '上', '下')].filter(Boolean).join('、')
+}
+
+// Use the same numerical comparison in chat and the library. A narrative model
+// response can confuse old and new warnings, or compare unequal trip totals.
+function trialReport(log, actions, before, after) {
+  const lines = [
+    '仅预检 · 图纸未更改。',
+    log.map((item, i) => describeEdit(item, actions[i]).replace('已', '')).join('，') + '。',
+  ]
+  lines.push(
+    after.scene +
+      ' · ' +
+      after.width / 10 +
+      ' cm，评分 ' +
+      before.quality.score +
+      ' → ' +
+      after.quality.score +
+      ' 分，可达行程 ' +
+      before.tripsOk +
+      ' → ' +
+      after.tripsOk +
+      ' 次（共 ' +
+      after.total +
+      ' 次）。',
+  )
+  const changed = after.routes.filter((r, i) => !!r.reason !== !!before.routes[i].reason)
+  for (const r of changed.slice(0, 3)) {
+    const old = before.routes[after.routes.indexOf(r)]
+    const gap =
+      old.gap && r.gap && old.gap.pair.join() === r.gap.pair.join()
+        ? '，' + r.gap.pair.join('与') + '之间的参考净宽 ' + old.gap.mm + ' → ' + r.gap.mm + ' mm'
+        : ''
+    lines.push(r.name + (r.reason ? '变为不可达' : '恢复通行') + gap + '。')
+  }
+  lines.push(
+    '使用受限 ' +
+      before.quality.warnings +
+      ' → ' +
+      after.quality.warnings +
+      ' 处。' +
+      (after.issues.length ? '仍有冲突，' + after.issues.join('、') + '。' : '') +
+      '可在「方案对比」里查看并应用。',
+  )
+  return lines.join('\n')
+}
 export async function chat(list, history, text, selected, emit, ask = deepseek, readOnly = false, context) {
   const all = selectable(list)
-  const current = options(context)
+  let current = options(context)
+  const config = (args) =>
+    options({
+      ...current,
+      ...args,
+      doorAngles: { ...current.doorAngles, ...args.doorAngles },
+      frequencies: args.scene && args.scene !== current.scene ? null : current.frequencies,
+    })
   const simulationPrompt =
-    '用户问步行、路线、生活模拟、人流热力图、拥堵、通行、空间压力时，先get_layout，再调用simulate_life，不能用直线测距代替。指定两地点用custom，起夜用night。每条路线meters是单次距离，总meters是可达行程按预设次数累计距离。输出简短中文结论，区分热度和真实拥堵、开门冲突与开门后可达性，不要臆测卡点、尺寸或安全性。除非明确要求改图，只做分析。界面会自动切换到所选视图。当前场景参数：' +
+    '试摆时用check_collisions的actions及场景参数，before和after分别是原方案和候选模拟，用不超过150字的纯文本简述评分与可达变化，禁止Markdown表格。gap仅为路线附近局部边界间距，不是两家具整体净距，不能据此判断使用区达标，提醒点击方案对比后才应用。用户问步行、路线、生活模拟、人流热力图、拥堵、通行、空间压力、空间质量评分、开门角度、家具使用空间时，先get_layout，再调用simulate_life，不能用直线测距代替。指定两地点用custom，起夜用night。每条路线meters是单次距离，总meters是可达行程按预设次数累计距离。输出简短中文结论，区分热度和真实拥堵、开门冲突与开门后可达性，不要臆测卡点、尺寸或安全性。除非明确要求改图，只做分析。界面会自动切换到所选视图。当前场景参数：' +
     JSON.stringify(current)
   const messages = [
     {
@@ -116,14 +190,17 @@ export async function chat(list, history, text, selected, emit, ask = deepseek, 
     ...history.slice(-10),
     { role: 'user', content: text + '\n当前选中 id：' + (all.find((i) => i.id === selected)?.id || '无') },
   ]
-  let read = false
+  let read = false,
+    report = ''
   for (let round = 0; round < 5; round++) {
     const msg = await ask(messages, readOnly)
     if (!msg.tool_calls?.length)
       return {
         next: list,
         log: [],
-        reply: (readOnly ? '仅预检 · 图纸未更改。\n' : '') + (msg.content || '请补充家具和希望调整的位置。'),
+        reply:
+          report ||
+          (readOnly ? '仅预检 · 图纸未更改。\n' : '') + (msg.content || '请补充家具和希望调整的位置。'),
       }
     messages.push(msg)
     const edits = []
@@ -146,12 +223,8 @@ export async function chat(list, history, text, selected, emit, ask = deepseek, 
           }
           emit({ step: '已读取户型 · ' + all.length + ' 件家具及设施', tool: 'get_layout' })
         } else if (call.function.name === 'simulate_life' && read) {
-          const args = JSON.parse(call.function.arguments)
-          const settings = options({
-            ...current,
-            ...args,
-            frequencies: args.scene && args.scene !== current.scene ? null : current.frequencies,
-          })
+          const settings = config(JSON.parse(call.function.arguments))
+          current = settings
           result = summary(simulate(all, settings))
           emit({
             tool: 'simulate_life',
@@ -175,11 +248,20 @@ export async function chat(list, history, text, selected, emit, ask = deepseek, 
             analysis: { mode: 'distance', id, target },
           })
         } else if (call.function.name === 'check_collisions' && read) {
-          const { actions } = JSON.parse(call.function.arguments)
-          let candidate = list
+          const { actions, ...parameters } = JSON.parse(call.function.arguments)
+          const settings = config(parameters)
+          let candidate = list,
+            preview
           if (actions?.length) {
             try {
-              candidate = change(list, actions).next
+              const trial = change(list, actions)
+              candidate = trial.next
+              const items = selectable(candidate)
+              const before = summary(simulate(all, settings)),
+                after = summary(simulate(items, settings))
+              result = { preview: true, accepted: true, issues: inspect(candidate), before, after }
+              preview = { items, settings }
+              report = trialReport(trial.log, actions, before, after)
             } catch (e) {
               result = { preview: true, accepted: false, error: e.message }
             }
@@ -187,8 +269,13 @@ export async function chat(list, history, text, selected, emit, ask = deepseek, 
           if (!result) result = { preview: !!actions?.length, accepted: true, issues: inspect(candidate) }
           emit({
             tool: 'check_collisions',
+            preview,
+            actions,
             step:
-              result.error || (result.preview ? '试摆后' : '全屋') + ' · ' + result.issues.length + ' 处冲突',
+              result.error ||
+              (preview
+                ? '试摆模拟 · ' + result.before.quality.score + ' → ' + result.after.quality.score + ' 分'
+                : '全屋 · ' + result.issues.length + ' 处冲突'),
             analysis: !result.preview ? { mode: 'check' } : undefined,
           })
         } else if (call.function.name === 'edit_layout' && read) {
@@ -205,19 +292,7 @@ export async function chat(list, history, text, selected, emit, ask = deepseek, 
       try {
         const { next, log } = change(list, edits)
         emit({ step: '已通过本轮家具边界与重叠检查', tool: 'edit_layout', actions: edits })
-        const describeEdit = (i, index) => {
-          const a = edits[index]
-          if (i.op === 'remove') return '已移除' + i.name
-          if (i.op === 'rotate')
-            return i.name + '已' + (a.angle < 0 ? '逆' : '顺') + '时针旋转 ' + Math.abs(a.angle) + '°'
-          if (i.op === 'add') return '已在' + i.room + '添加' + i.name
-          if (a.x !== undefined || a.y !== undefined)
-            return i.name + '已移至' + i.room + ' (' + i.x + ', ' + i.y + ') mm'
-          const delta = (n, left, right) =>
-            n ? '向' + (n < 0 ? left : right) + '移动 ' + Math.abs(n) / 10 + ' 厘米' : ''
-          return i.name + '已' + [delta(a.dx, '左', '右'), delta(a.dy, '上', '下')].filter(Boolean).join('、')
-        }
-        const reply = log.map(describeEdit).join('，') + '。'
+        const reply = log.map((item, index) => describeEdit(item, edits[index])).join('，') + '。'
         return { next, log, reply }
       } catch (e) {
         error = e.message
@@ -228,5 +303,6 @@ export async function chat(list, history, text, selected, emit, ask = deepseek, 
       for (const m of messages.slice(-msg.tool_calls.length)) m.content = JSON.stringify({ error })
     }
   }
+  if (report) return { next: list, log: [], reply: report }
   throw Error('未找到可行方案，布局未改变。请换一个位置或缩短距离。')
 }

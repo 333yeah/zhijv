@@ -28,8 +28,9 @@ const raster = computed(() => {
   const context = canvas.getContext('2d'),
     pixels = context.createImageData(COLS, ROWS)
   if (view === 'heat') {
-    const { field, max } = heat.value
-    for (let i = 0; i < grid.length; i++) if (field[i] > 0) pixels.data.set(color(field[i] / max), 4 * i)
+    const { field, limit } = heat.value
+    for (let i = 0; i < grid.length; i++)
+      if (field[i] > 0) pixels.data.set(color(Math.min(1, field[i] / limit)), 4 * i)
   } else {
     const open = reachable(grid, width)
     for (let i = 0; i < grid.length; i++) {
@@ -50,7 +51,7 @@ const conflicts = computed(() =>
 <template>
   <g class="flow-layer" pointer-events="none">
     <image
-      v-if="result.view !== 'routes'"
+      v-if="['heat', 'stress'].includes(result.view)"
       :href="raster"
       :x="-STEP / 2"
       :y="-STEP / 2"
@@ -58,6 +59,27 @@ const conflicts = computed(() =>
       :height="ROWS * STEP"
       preserveAspectRatio="none"
     />
+    <g v-if="result.view === 'quality'">
+      <polygon
+        v-for="(z, i) in result.zones"
+        :key="i"
+        :points="z.poly.join(' ')"
+        :stroke="z.hits.length ? '#c54916' : '#00836b'"
+        stroke-dasharray="70 25"
+        stroke-width="20"
+        :fill="z.hits.length ? '#ff782a' : '#10b89a'"
+        fill-opacity=".31"
+      />
+    </g>
+    <g v-for="d in result.doors" :key="d.name">
+      <polygon
+        :points="d.parts[0].join(' ')"
+        :fill="d.angle < 90 ? '#cd493b' : '#34415e'"
+        :stroke="d.angle < 90 ? '#cd493b' : '#34415e'"
+        stroke-width="16"
+      />
+      <circle :cx="d.x" :cy="d.y" r="54" fill="#34415e" />
+    </g>
     <template v-if="result.view === 'routes' || focus >= 0">
       <g v-for="r in routes" :key="r.name" :style="{ color: r.color }">
         <template v-if="r.points.length">
@@ -95,7 +117,28 @@ const conflicts = computed(() =>
         </template>
       </g>
     </template>
-    <g v-if="result.view !== 'heat' || focus >= 0">
+    <g
+      v-if="focus >= 0 && result.routes[focus]?.gap"
+      v-for="g in [result.routes[focus]?.gap]"
+      :style="{ color: g.deficit ? '#b82824' : '#263953' }"
+    >
+      <line
+        :x1="g.from[0]"
+        :y1="g.from[1]"
+        :x2="g.to[0]"
+        :y2="g.to[1]"
+        stroke="currentColor"
+        stroke-width="44"
+      />
+      <circle v-for="p in [g.from, g.to]" :cx="p[0]" :cy="p[1]" r="53" fill="currentColor" />
+      <g :transform="'translate(' + g.x + ' ' + (g.y - 350) + ')'">
+        <rect x="-760" y="-170" width="1520" height="340" rx="88" fill="currentColor" />
+        <text fill="white" text-anchor="middle" dy=".34em" font-size="220" font-weight="600"
+          >{{ g.mm }} mm</text
+        >
+      </g>
+    </g>
+    <g v-if="['routes', 'stress'].includes(result.view) || focus >= 0">
       <g v-for="([x, y], i) in conflicts" :key="i" :transform="'translate(' + x + ' ' + y + ')'">
         <circle r="135" fill="#d62c32" stroke="white" stroke-width="32" /><path
           d="M-50 -50L50 50M-50 50L50 -50"

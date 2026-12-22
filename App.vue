@@ -2,6 +2,7 @@
 import { ref, computed, nextTick, onMounted } from 'vue'
 import {
   ArrowUp,
+  FolderOpen,
   ArrowUpRight,
   Download,
   Undo2,
@@ -17,9 +18,11 @@ import {
   X,
   Box,
 } from '@lucide/vue'
+import Library from './Library.vue'
 import Plan from './Plan.vue'
 import SimulationPanel from './SimulationPanel.vue'
 import { buildGrid, options, simulate } from './simulation'
+import { doorStates } from './spatial'
 import { objects } from './layout'
 const session = (sessionStorage.zhijv ||= crypto.randomUUID())
 const layout = ref({ items: [], history: [] }),
@@ -34,12 +37,35 @@ const draft = ref(''),
   confirmReset = ref(false)
 const analysis = ref(null),
   readOnly = ref(false)
-const settings = ref(options()),
+function restoreSettings() {
+  try {
+    return options(JSON.parse(sessionStorage.simulationSettings))
+  } catch {
+    return options()
+  }
+}
+const settings = ref(restoreSettings()),
   simActive = ref(false),
   panel = ref(false),
   focus = ref(-1),
   motion = ref(!matchMedia('(prefers-reduced-motion: reduce)').matches)
-const grid = computed(() => buildGrid(layout.value.items))
+const library = ref(false),
+  preview = ref(null)
+function discard() {
+  preview.value = null
+  library.value = false
+}
+async function apply(items) {
+  await action('apply', { items: items.filter((i) => !i.fixed) })
+  if (!error.value) {
+    discard()
+    showSimulation(true)
+  }
+}
+const doorKey = computed(() => JSON.stringify(settings.value.doorAngles))
+const grid = computed(() =>
+  buildGrid(layout.value.items, doorStates(layout.value.items, JSON.parse(doorKey.value))),
+)
 const simulation = computed(() =>
   simActive.value && layout.value.items.length
     ? simulate(layout.value.items, settings.value, grid.value)
@@ -48,6 +74,7 @@ const simulation = computed(() =>
 function configure(patch) {
   const switched = patch.scene && patch.scene !== settings.value.scene
   settings.value = options({ ...settings.value, ...(switched ? { frequencies: null } : {}), ...patch })
+  sessionStorage.simulationSettings = JSON.stringify(settings.value)
   focus.value = -1
 }
 function showSimulation(active, details = active) {
@@ -62,11 +89,15 @@ const samples = [
   [Ruler, '量一下沙发和餐桌的净距'],
   [Sofa, '把客厅沙发向右移动 50 厘米'],
 
-  [Table2, '在沙发前面加一张茶几'],
+  [Table2, '试摆餐桌上移 25 厘米，对比 65 厘米通行效果'],
 ]
+function sample(label) {
+  if (label.startsWith('试摆')) readOnly.value = true
+  send(label)
+}
 const target = computed(() => layout.value.items.find((i) => i.id === selected.value))
 function showChat() {
-  panel.value=false
+  panel.value = false
   scroll()
 }
 async function scroll() {
@@ -82,14 +113,17 @@ async function request(path, data = {}) {
   if (!r.ok) throw Error((await r.json()).error)
   return r
 }
-async function action(path) {
+async function action(path, data = {}) {
   if (busy.value) return
   busy.value = true
   error.value = ''
   confirmReset.value = false
-  if (path === 'reset') readOnly.value = false
+  if (path === 'reset') {
+    readOnly.value = false
+    configure(options())
+  }
   try {
-    const r = await request(path)
+    const r = await request(path, data)
     if (path === 'export') {
       const a = document.createElement('a')
       a.href = URL.createObjectURL(await r.blob())
@@ -98,6 +132,9 @@ async function action(path) {
       setTimeout(() => URL.revokeObjectURL(a.href), 10000)
     } else {
       layout.value = await r.json()
+      preview.value = null
+      analysis.value = null
+      focus.value = -1
       selected.value = ''
       changed.value = []
       steps.value = []
@@ -112,6 +149,7 @@ async function action(path) {
 async function send(text) {
   if (!text.trim() || busy.value) return
   busy.value = true
+  preview.value = null
   pending.value = text
   draft.value = ''
   steps.value = []
@@ -123,7 +161,7 @@ async function send(text) {
       text,
       selected: selected.value,
       readOnly: readOnly.value,
-      simulation: simActive.value ? settings.value : undefined,
+      simulation: settings.value,
     })
     let buffer = ''
     for await (const part of r.body.pipeThrough(new TextDecoderStream())) {
@@ -139,6 +177,12 @@ async function send(text) {
             showSimulation(true, false)
           } else if (output) showSimulation(false)
           analysis.value = output?.mode === 'simulation' ? null : output || null
+          const trial = steps.value.findLast((s) => s.preview)?.preview
+          if (event.log.length) preview.value = null
+          else if (trial) {
+            preview.value = trial
+            configure(trial.settings)
+          }
           layout.value = event
           changed.value = event.log.map((i) => i.id)
           pending.value = ''
@@ -181,6 +225,14 @@ onMounted(() => action('state'))
       <button :aria-pressed="simActive" @click="showSimulation(true)"><Activity />生活模拟</button>
     </nav>
     <div class="actions">
+      <button
+        :disabled="busy || !layout.items.length"
+        @click="library = true"
+        title="方案库"
+        aria-label="方案库"
+      >
+        <FolderOpen /><b>方案库</b>
+      </button>
       <button :disabled="busy || !layout.canUndo" @click="action('undo')" title="撤销上一轮">
         <Undo2 /><b>撤销</b>
       </button>
@@ -207,12 +259,7 @@ onMounted(() => action('state'))
     <aside>
       <nav v-if="simulation" class="side-tabs">
         <button :aria-pressed="panel" @click="panel = true"><Activity />模拟设置</button>
-        <button
-          :aria-pressed="!panel"
-          @click="showChat"
-        >
-          <Sparkles />布局助手
-        </button>
+        <button :aria-pressed="!panel" @click="showChat"><Sparkles />布局助手</button>
       </nav>
       <SimulationPanel
         v-if="simulation && panel"
@@ -238,7 +285,7 @@ onMounted(() => action('state'))
             <h2>想怎么调整你的家？</h2>
             <p>我可以调整家具、检查碰撞，还能模拟生活动线，找出通行受阻的位置。</p>
             <h4>试试这些指令</h4>
-            <button v-for="[icon, label] in samples" :key="label" :disabled="busy" @click="send(label)">
+            <button v-for="[icon, label] in samples" :key="label" :disabled="busy" @click="sample(label)">
               <component :is="icon" />{{ label }}<ArrowUpRight />
             </button>
           </div>
@@ -274,6 +321,9 @@ onMounted(() => action('state'))
           <div class="error" v-if="error">
             {{ error }}<button @click="error = ''"><X /></button>
           </div>
+          <button class="show-preview" v-if="preview && !busy" @click="library = true">
+            试摆已就绪 · 方案对比 <ArrowUpRight />
+          </button>
           <div class="field">
             <button class="target" v-if="target" @click="selected = ''">
               <Box />{{ objects[target.key][0] }}{{ target.fixed ? ' · 固定' : '' }}<X />
@@ -312,6 +362,17 @@ onMounted(() => action('state'))
       </div>
     </aside>
   </main>
+  <Library
+    v-if="library"
+    :items="layout.items"
+    :busy="busy"
+    :error="error"
+    :preview="preview"
+    :settings="settings"
+    @apply="apply"
+    @close="library = false"
+    @discard="discard"
+  />
   <div class="modal" v-if="confirmReset" @click.self="confirmReset = false">
     <section role="dialog">
       <h3>恢复原始布局？</h3>

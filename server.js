@@ -1,11 +1,15 @@
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
 import { extname } from 'node:path'
-import { initial, exportPlan, selectable } from './drawing.js'
+import { initial, exportPlan, selectable, restorePlan } from './drawing.js'
 import { chat } from './agent.js'
 
 const sessions = new Map()
 const fresh = () => ({ list: initial, history: [], undo: [], busy: false })
+function checkpoint(s) {
+  s.undo.push({ list: s.list, history: s.history })
+  if (s.undo.length > 30) s.undo.shift()
+}
 const view = (s) => ({
   items: selectable(s.list),
   canUndo: !!s.undo.length,
@@ -55,7 +59,7 @@ createServer(async (req, res) => {
     req.setEncoding('utf8')
     for await (const part of req) {
       raw += part
-      if (raw.length > 4096) return fail(413, '请求太长')
+      if (raw.length > (path === '/apply' ? 16384 : 4096)) return fail(413, '请求太长')
     }
     data = JSON.parse(raw)
   } catch {
@@ -77,7 +81,20 @@ createServer(async (req, res) => {
       return fail(500, '导出失败')
     }
   }
-  if (path === '/undo') {
+  if (path === '/apply') {
+    try {
+      const next = restorePlan(data.items)
+      checkpoint(s)
+      s.list = next
+      s.history = [
+        ...s.history,
+        { role: 'user', content: '应用所选布局方案' },
+        { role: 'assistant', content: '已应用方案，后续以新图纸为准。可以撤销本次应用。' },
+      ].slice(-30)
+    } catch (e) {
+      return fail(400, e.message)
+    }
+  } else if (path === '/undo') {
     const snapshot = s.undo.pop()
     if (snapshot) Object.assign(s, snapshot)
   } else if (path === '/reset') Object.assign(s, fresh())
@@ -103,10 +120,7 @@ createServer(async (req, res) => {
         data.readOnly === true,
         data.simulation,
       )
-      if (log.length) {
-        s.undo.push({ list: s.list, history: s.history })
-        if (s.undo.length > 30) s.undo.shift()
-      }
+      if (log.length) checkpoint(s)
       s.list = next
       s.history = [
         ...s.history,

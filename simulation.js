@@ -1,10 +1,21 @@
 // All geometry is in mm. Shared by the Vue overlays and the server's AI tool.
 import { footprint, inspect, rooms, describe } from './layout.js'
-import { rect, envelope } from './geometry.js'
+import { envelope } from './geometry.js'
 
-export const STEP = 50,
-  COLS = 241,
-  ROWS = 181
+import {
+  structure,
+  doorStates,
+  doorSpecs,
+  defaults,
+  usageZones,
+  gates,
+  bottleneck,
+  blockedDoor,
+} from './spatial.js'
+export const STEP = 25,
+  COLS = 12000 / STEP + 1,
+  ROWS = 9000 / STEP + 1
+export const HEAT_LIMIT = 50
 const size = COLS * ROWS
 export const widths = [500, 650, 800]
 export const places = {
@@ -52,36 +63,20 @@ export const scenarios = {
   },
   custom: { name: '自选路线', trips: [] },
 }
-export const modes = { routes: '动线分析', heat: '人流热力图', stress: '压力测试' }
+export const modes = { routes: '动线分析', heat: '人流热力图', stress: '压力测试', quality: '空间质量' }
 export const colors = ['#5847db', '#008673', '#d85825', '#007bbf', '#ba3683', '#b27408', '#58688c', '#32842f']
 export const point = (i) => [(i % COLS) * STEP, Math.floor(i / COLS) * STEP]
 const at = (x, y) => y * COLS + x
 
-// Inner wall faces split at the actual openings in house.opencalque. Doors are assumed
-// open. A separate sweep collision warning flags doors that might not fully open.
-const architecture = [
-  [3750, 150, 3850, 4050],
-  [6350, 150, 6450, 4050],
-  [9150, 150, 9250, 4050],
-  [150, 3950, 2850, 4050],
-  [3700, 3950, 3950, 4050],
-  [4700, 3950, 6550, 4050],
-  [7400, 3950, 9350, 4050],
-  [10200, 3950, 11850, 4050],
-  [3800, 5150, 9000, 5250],
-  [9850, 5150, 11850, 5250],
-  [8350, 5250, 8450, 8850],
-  [5250, 8250, 7650, 8850],
-].map((box) => rect(...box))
-
 // Distance to a union of oriented rectangles. Only the first metre matters.
-export function buildGrid(items) {
+const doorKey = (doors) => doors.map((d) => d.angle).join('/')
+export function buildGrid(items, doors = doorStates(items)) {
   const grid = new Float64Array(size)
   for (let i = 0; i < size; i++) {
     const [x, y] = point(i)
     grid[i] = Math.max(0, Math.min(x - 150, 11850 - x, y - 150, 8850 - y, 1000))
   }
-  for (const poly of [...architecture, ...items.flatMap(footprint)]) {
+  for (const poly of [...[...structure, ...doors].flatMap((o) => o.parts), ...items.flatMap(footprint)]) {
     const [l, t, r, b] = envelope([poly]),
       [p, q, , s] = poly
     const w = Math.hypot(q[0] - p[0], q[1] - p[1]),
@@ -104,6 +99,7 @@ export function buildGrid(items) {
         grid[i] = Math.min(grid[i], Math.sqrt(du * du + dv * dv))
       }
   }
+  grid.doorKey = doorKey(doors)
   return grid
 }
 
@@ -226,25 +222,6 @@ function areaAt([x, y]) {
   return rooms.find(([, l, t, r, b]) => x >= l && x <= r && y >= t && y <= b)?.[0] || '走廊'
 }
 
-// Mark a low-clearance sample on the 50 cm reference path. It is a clue,
-// not proof that widening a single point will reconnect the route.
-function pinch(route, grid, width) {
-  if (!route.cells.length) return null
-  const i = route.cells.reduce((a, b) => (grid[a] < grid[b] ? a : b))
-  if (grid[i] >= width / 2) return null
-  const [x, y] = point(i)
-  const nearDoor = Math.abs(y - 4000) <= 125
-  const doors = [
-    [2850, 3700, '主卧门'],
-    [3950, 4700, '卫生间门'],
-    [6550, 7400, '儿童房门'],
-    [9350, 10200, '次卧门'],
-  ]
-  const door = nearDoor ? doors.find(([a, b]) => x >= a && x <= b) : null
-  const area = door?.[2] || (Math.abs(y - 5200) <= 125 && x >= 9000 && x <= 9850 ? '书房门' : areaAt([x, y]))
-  return { area, x, y }
-}
-
 export function options(input = {}) {
   const { scene = 'daily', width = 500, from = 'master', to = 'bath', view = 'routes' } = input
   if (
@@ -265,11 +242,45 @@ export function options(input = {}) {
       !frequencies.every((n) => Number.isInteger(n) && n >= 1 && n <= 99))
   )
     throw Error('每条路线的通行次数须为1到99之间的整数')
-  return { scene, width, from, to, view, frequencies }
+  const heatMode = input.heatMode ?? 'relative'
+  if (!['absolute', 'relative'].includes(heatMode)) throw Error('热力图模式无效')
+  function bounded(source, keys, min, max) {
+    if (source === undefined) return {}
+    if (
+      !source ||
+      Array.isArray(source) ||
+      typeof source !== 'object' ||
+      Object.entries(source).some(([k, v]) => !keys.includes(k) || !Number.isInteger(v) || v < min || v > max)
+    )
+      throw Error('模拟参数超出范围')
+    return { ...source }
+  }
+  const doorAngles = bounded(
+    input.doorAngles,
+    doorSpecs.map((d) => d[0]),
+    0,
+    90,
+  )
+  const rules = { ...defaults, ...bounded(input.rules, Object.keys(defaults), 100, 2000) }
+  return { scene, width, from, to, view, frequencies, heatMode, doorAngles, rules }
 }
-export function simulate(items, input = {}, grid = buildGrid(items)) {
+// Each grid is immutable for its lifetime. Switching display mode, width or
+// frequency can reuse every previously solved route on that same grid.
+const pathCache = new WeakMap()
+function cachedPath(grid, start, end, width) {
+  if (!pathCache.has(grid)) pathCache.set(grid, new Map())
+  const cache = pathCache.get(grid),
+    key = [start, end, width].join('/')
+  if (!cache.has(key)) cache.set(key, findPath(grid, start, end, width))
+  return cache.get(key)
+}
+export function simulate(items, input = {}, grid) {
   const config = options(input)
   const { scene, width, from, to } = config
+  const doors = doorStates(items, config.doorAngles)
+  if (!grid || grid.doorKey !== doorKey(doors)) grid = buildGrid(items, doors)
+  const zones = usageZones(items, doors, config.rules)
+  const candidates = gates(items, doors)
   const trips = (scene === 'custom' ? [[from, to, 1]] : scenarios[scene].trips).map(([a, b, n], i) => [
     a,
     b,
@@ -281,7 +292,7 @@ export function simulate(items, input = {}, grid = buildGrid(items)) {
     const routes = trips.map(([a, b, count], index) => {
       const start = stops[a],
         end = stops[b]
-      const cells = findPath(grid, start, end, w)
+      const cells = cachedPath(grid, start, end, w)
       const name = places[a] + ' → ' + places[b]
       const missing = [a, b].find((k) => !anchors[k]),
         invalid = [a, b].find((k) => stops[k] < 0)
@@ -311,14 +322,23 @@ export function simulate(items, input = {}, grid = buildGrid(items)) {
   })
   for (const profile of profiles) {
     profile.routes.forEach((route, i) => {
-      if (route.reason) route.pinch = pinch(profiles[0].routes[i], grid, profile.width)
+      const [a, b] = trips[i]
+      const blocked = route.reason && blockedDoor([anchors[a], anchors[b]], doors, profile.width)
+      let points = route.points.length ? route.points : profiles[0].routes[i].points
+      if (!points.length && !blocked && anchors[a] && anchors[b]) {
+        points = cachedPath(grid, stand(grid, anchors[a], 100), stand(grid, anchors[b], 100), 100).map(point)
+      }
+      route.gap = blocked || bottleneck(points, candidates, profile.width, STEP)
+      if (route.reason && route.gap?.deficit) route.pinch = route.gap
     })
   }
   const active = profiles.find((p) => p.width === width)
   const tripsOk = active.routes.reduce((n, r) => n + (r.reason ? 0 : r.count), 0)
   const meters = active.routes.reduce((n, r) => n + (r.meters || 0) * r.count, 0)
-  return {
+  const result = {
     ...config,
+    doors,
+    zones,
     ...active,
     profiles,
     grid,
@@ -327,11 +347,57 @@ export function simulate(items, input = {}, grid = buildGrid(items)) {
     meters: Math.round(meters * 10) / 10,
     issues: inspect(items).map((i) => i.message),
   }
+  result.quality = quality(result)
+  return result
+}
+
+function quality(result) {
+  const { grid, width, routes, tripsOk, total, zones, issues, doors } = result
+  const access = reachable(grid, width)
+  let free = 0,
+    connected = 0
+  for (let i = 0; i < grid.length; i++) {
+    if (grid[i] >= 250) free++
+    connected += access[i]
+  }
+  let efficiency = 0,
+    reserve = 0
+  for (const route of routes) {
+    if (route.reason) continue
+    const [[x, y], [u, v]] = route.ends
+    efficiency +=
+      route.count * (route.meters ? Math.min(1, Math.hypot(u - x, v - y) / (route.meters * 1000)) : 1)
+    reserve += route.count * Math.min(1, (route.gap?.mm ?? width + 200) / (width + 200))
+  }
+  const warnings = zones.filter((z) => z.hits.length).length
+  const factors = [
+    ['行程可达', 30, tripsOk / total, '按通行次数加权'],
+    [
+      '通行余量',
+      25,
+      (reserve / total) * Math.max(0, 1 - 0.2 * issues.length),
+      '以额外 20 cm 为目标，每处碰撞扣本项得分的 20%',
+    ],
+    ['步行效率', 20, efficiency / total, '直线距离占步行距离的比例，受阻行程计零'],
+    ['家具使用', 15, zones.length ? 1 - warnings / zones.length : 0, '未被占用的操作区占比'],
+    ['空间利用', 10, free ? connected / free : 0, '入口可达面积占 50 cm 可站立面积的比例'],
+  ].map(([label, max, value, detail]) => ({ label, max, points: Math.round(value * max * 10) / 10, detail }))
+  const score = Math.round(factors.reduce((a, f) => a + f.points, 0))
+  return {
+    score,
+    factors,
+    warnings,
+    blocked: total - tripsOk,
+    limitedDoors: doors.filter((d) => d.obstacle).length,
+  }
 }
 
 // Each trip contributes at most its frequency per cell, with a soft lateral falloff.
 // Never propagate through a wall or object. Radius 500 mm, orthogonal flood on free cells.
-export function traffic({ grid, routes }) {
+const heatCache = new WeakMap()
+export function traffic(result) {
+  if (heatCache.has(result)) return heatCache.get(result)
+  const { grid, routes } = result
   const field = new Float32Array(size)
   let max = 0,
     peak = -1
@@ -342,12 +408,12 @@ export function traffic({ grid, routes }) {
     for (const i of queue) steps[i] = 0
     for (let k = 0; k < queue.length; k++) {
       const i = queue[k]
-      field[i] += route.count * Math.exp(-(steps[i] ** 2) / 22)
+      field[i] += route.count * Math.exp(-(((steps[i] * STEP) / 50) ** 2) / 22)
       if (field[i] > max) {
         max = field[i]
         peak = i
       }
-      if (steps[i] === 10) continue
+      if (steps[i] * STEP >= 500) continue
       for (let dir = 0; dir < 4; dir++) {
         const j = i + directions[dir]
         if (grid[j] <= 1 || steps[j] >= 0) continue
@@ -358,7 +424,14 @@ export function traffic({ grid, routes }) {
   }
   const [x, y] = peak < 0 ? [0, 0] : point(peak)
   const area = areaAt([x, y])
-  return { field, max, peak: peak < 0 ? null : { area, x, y } }
+  const heat = {
+    field,
+    max,
+    peak: peak < 0 ? null : { area, x, y },
+    limit: result.heatMode === 'absolute' ? HEAT_LIMIT : max,
+  }
+  heatCache.set(result, heat)
+  return heat
 }
 
 export function reachable(grid, width) {
@@ -380,6 +453,7 @@ export function reachable(grid, width) {
 
 export function summary(result) {
   const { scene, width, passed, routes, tripsOk, total, meters, issues, profiles } = result
+  const heat = traffic(result)
   return {
     scene: scenarios[scene].name,
     width,
@@ -388,20 +462,30 @@ export function summary(result) {
     total,
     meters,
     issues,
-    routes: routes.map(({ name, count, meters, reason, pinch }) => ({
+    routes: routes.map(({ name, count, meters, reason, pinch, gap }) => ({
       name,
       count,
       meters,
       reason,
-      pinch: pinch ?? null,
+      gap: gap ? { pair: gap.pair, mm: gap.mm, deficit: gap.deficit, hint: gap.hint } : null,
     })),
     pressure: profiles.map((p) => ({
       width: p.width,
       passed: p.passed,
       blocked: p.routes.filter((r) => r.reason).map((r) => r.name),
     })),
-    hotspot: traffic(result).peak,
+    hotspot: heat.peak,
+    peakCount: Math.round(heat.max * 10) / 10,
+    quality: result.quality,
+    doors: result.doors.map(({ name, angle, requested, mm, obstacle }) => ({
+      name,
+      angle,
+      requested,
+      mm,
+      obstacle,
+    })),
+    usage: result.zones.filter((z) => z.hits.length).map(({ poly, ...z }) => z),
     assumptions:
-      'pinch 是50厘米参考动线上的疑似窄点，不是已确认的唯一原因。50mm栅格，门按开启处理，开门冲突单独提示。频次为场景假设，热度为通过频率估计。总里程只统计可达行程。宽度为圆形通行体直径，非安全认证。',
+      '25mm网格，门按受阻后实际模拟角度。gap为路径或参考路线附近两边界净距毫米，不能保证移动后可达。热度为频次估计。仅统计可达里程。评分与使用区为经验参考。',
   }
 }

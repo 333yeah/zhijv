@@ -402,3 +402,142 @@
   margin: 7px 0;
   line-height: 1.7;
 }
+.score-row,
+.param,
+.zone-row,
+.barrier button,
+.quality-table > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+}
+.score-row {
+  margin: 14px 0 8px;
+  background: #f3f2ff;
+  border-radius: 10px;
+  padding-right: 10px;
+  color: #565082;
+}
+.score-row button {
+  font-size: 13px;
+  color: var(--purple);
+  gap: 5px;
+}
+.score-row strong {
+  font-size: 21px;
+  line-height: 1.3;
+}
+.quality-table > div {
+  flex-wrap: wrap;
+  margin: 10px 0;
+  font-size: 13px;
+}
+.quality-table progress {
+  flex: 1;
+  min-width: 80px;
+  height: 9px;
+  accent-color: var(--purple);
+}
+.quality-table b {
+  width: 63px;
+  text-align: right;
+  font-size: 12px;
+}
+.quality-table small {
+  width: 100%;
+  color: var(--muted);
+}
+.zone-row,
+.param {
+  font-size: 12px;
+  border-bottom: 1px solid var(--line);
+  padding: 6px 0;
+  color: #9c4e17;
+}
+.zone-row span,
+.param {
+  color: var(--ink);
+}
+.param input {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  width: 65px;
+  font: 13px Arial;
+  padding: 4px;
+}
+.param span {
+  margin-left: auto;
+  color: var(--muted);
+}
+.notes button {
+  color: var(--purple);
+}
+.barrier {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fff1ed;
+  margin: 8px 0;
+  color: #9a3c23;
+  font-size: 12px;
+}
+.barrier button {
+  padding: 0;
+  font-weight: 650;
+  width: 100%;
+  font-size: 13px;
+  color: #983417;
+}
+.heat-key strong {
+  font-weight: 500;
+  color: var(--purple);
+}
+@media (max-width: 1050px) {
+  .actions b,
+  .flow-tabs .lucide {
+    display: none;
+  }
+  .flow-tabs button {
+    padding-inline: 8px;
+  }
+}
+@media (max-width: 550px) {
+  .brand {
+    font-size: 0;
+    gap: 0;
+  }
+  .heat-key b {
+    width: 58px;
+  }
+  .flow-tabs button {
+    padding-inline: 6px;
+  }
+  .workspace-tabs button {
+    padding-inline: 5px;
+  }
+  .actions .primary {
+    padding-inline: 4px;
+  }
+  .actions button {
+    padding-inline: 5px;
+  }
+}
+.show-preview {
+  width: 100%;
+  background: #f0eeff;
+  color: var(--purple);
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+@media (max-width: 370px) {
+  .actions button,
+  .actions .primary {
+    padding: 4px 2px;
+  }
+  .actions {
+    gap: 1px;
+  }
+  .workspace-tabs button {
+    padding-inline: 3px;
+  }
+}

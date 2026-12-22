@@ -2,6 +2,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { house, initial, cli } from './drawing.js'
 import { catalog, nodeFor, offset } from './layout.js'
+import { doorSpecs } from './spatial.js'
 const backdrop = Object.values(house.nodes).filter(
   (n) =>
     n.type === 'wall' ||
@@ -13,6 +14,12 @@ const render = (nodes) =>
   cli({ ...house, nodes: Object.fromEntries([house.nodes.page_1, ...nodes].map((n) => [n.id, n])) })
 const paths = {
   base: render(backdrop).replaceAll('fill="#ffffff" stroke="#ffffff"', 'fill="#394554" stroke="#394554"'),
+}
+// The simulation draws the movable leaves. Keep the CAD opening and swing arcs.
+paths.open = paths.base
+for (const [, x, y, length, sign] of doorSpecs) {
+  const segment = 'M' + x + ' ' + y + ' L' + x + ' ' + (y + sign * length)
+  paths.open = paths.open.replace(new RegExp('<path d="' + segment + '" [^>]+/>'), '')
 }
 for (const key of Object.keys(catalog)) {
   const [x, y] = offset(key, 0)

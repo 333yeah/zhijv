@@ -24,7 +24,7 @@ const run = (settings) => simulate(items, settings, grid)
 test('raster distinguishes openings, wall faces, fixed fixtures and sofa recess', () => {
   assert.equal(grid[index(2500, 4000)], 0)
   assert.equal(grid[index(3300, 4000)], 400)
-  assert.equal(grid[index(4300, 4000)], 350)
+  assert.ok(Math.abs(grid[index(4300, 4000)] - Math.hypot(330, 50)) < 1e-6) // 40 mm leaf
   assert.equal(grid[index(6000, 3300)], 0)
   assert.equal(grid[index(2000, 6800)], 600)
   assert.equal(grid[index(6650, 8500)], 0)
