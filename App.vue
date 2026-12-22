@@ -21,7 +21,7 @@ import {
   Box,
 } from '@lucide/vue'
 import Furniture from './Furniture.vue'
-import { recoveryKey, changedIds, previewKey, readPreview } from './projects'
+import { recoveryKey, changedIds, previewKey, readPreview, recordVersions } from './projects'
 import Library from './Library.vue'
 import Plan from './Plan.vue'
 import SimulationPanel from './SimulationPanel.vue'
@@ -45,6 +45,7 @@ const analysis = ref(null),
   angle = ref(0),
   compare = ref(false)
 function choose(key = '') {
+  picking.value = ''
   placing.value = key
   angle.value = 0
   if (key) selected.value = ''
@@ -54,6 +55,15 @@ function showAssets(value) {
   assets.value = value
   choose()
   if (!value) scroll()
+}
+const picking = ref('')
+function pickEndpoint(id) {
+  const key = picking.value
+  if (!key || !id) return
+  const value = 'item:' + id
+  const other = key === 'from' ? 'to' : 'from'
+  configure({ [key]: value, ...(settings.value[other] === value ? { [other]: settings.value[key] } : {}) })
+  picking.value = ''
 }
 const archiveOnly = ref(false)
 function openLibrary(before = false, archive = false) {
@@ -65,6 +75,13 @@ function openLibrary(before = false, archive = false) {
 function score() {
   configure({ view: 'quality' })
   showSimulation(true)
+}
+function remember(entries) {
+  try {
+    recordVersions(localStorage, entries)
+  } catch {
+    error.value = '无法写入历史版本，请检查浏览器存储空间。'
+  }
 }
 function backup() {
   try {
@@ -127,9 +144,8 @@ function discard() {
   library.value = false
 }
 async function apply(items, savedSettings) {
-  const ok = await action('apply', { items: items.filter((i) => !i.fixed) })
+  const ok = await action('apply', { items: items.filter((i) => !i.fixed) }, savedSettings)
   if (ok) {
-    if (savedSettings) configure(savedSettings)
     library.value = false
     showSimulation(true)
     backup()
@@ -144,13 +160,19 @@ const metrics = computed(() =>
 )
 const simulation = computed(() => (simActive.value ? metrics.value : null))
 function configure(patch) {
+  picking.value = ''
   const switched = patch.scene && patch.scene !== settings.value.scene
-  settings.value = options({ ...settings.value, ...(switched ? { frequencies: null } : {}), ...patch })
+  settings.value = options({
+    ...settings.value,
+    ...(switched ? { frequencies: null, priority: null } : {}),
+    ...patch,
+  })
   sessionStorage.simulationSettings = JSON.stringify(settings.value)
   focus.value = -1
 }
 function showSimulation(active, details = active) {
   showAssets(false)
+  picking.value = ''
   simActive.value = active
   panel.value = details
   selected.value = ''
@@ -165,6 +187,7 @@ const samples = [
 ]
 const target = computed(() => layout.value.items.find((i) => i.id === selected.value))
 function showChat() {
+  picking.value = ''
   panel.value = false
   scroll()
 }
@@ -172,20 +195,21 @@ async function scroll() {
   await nextTick()
   thread.value.scrollTop = thread.value.scrollHeight
 }
-async function request(path, data = {}) {
+async function request(path, data = {}, signal) {
   // The server restores an expired session or checks for a stale tab.
   const resume = layout.value.items.length
     ? layout.value.items.filter((i) => !i.fixed)
     : JSON.parse(sessionStorage.zhijvDrawing || 'null')
   const r = await fetch('/' + path, {
     method: 'POST',
+    signal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ session, resume, ...data }),
   })
   if (!r.ok) throw Error((await r.json()).error)
   return r
 }
-async function action(path, data = {}) {
+async function action(path, data = {}, savedSettings) {
   if (busy.value) return
   busy.value = true
   error.value = ''
@@ -200,10 +224,19 @@ async function action(path, data = {}) {
       a.click()
       setTimeout(() => URL.revokeObjectURL(a.href), 10000)
     } else {
-      const before = layout.value.items
+      const before = layout.value.items,
+        oldSettings = settings.value
       layout.value = await r.json()
       sessionStorage.zhijvDrawing = JSON.stringify(layout.value.items.filter((i) => !i.fixed))
       if (path === 'reset') configure(options())
+      if (savedSettings) configure(savedSettings)
+      if (path !== 'state' && before.length) {
+        const label = { edit: '手动编辑', apply: '应用方案', reset: '重置户型', undo: '撤销修改' }[path]
+        remember([
+          { name: label, items: layout.value.items, settings: settings.value },
+          { name: label + '前', items: before, settings: oldSettings },
+        ])
+      }
       placing.value = ''
       setPreview(
         path === 'state'
@@ -225,9 +258,27 @@ async function action(path, data = {}) {
     busy.value = false
   }
 }
+let job
+const cancelling = ref(false)
+const progress = computed(() => steps.value.findLast((s) => s.tested))
+async function stop() {
+  if (!job || cancelling.value) return
+  cancelling.value = true
+  const current = job
+  current.controller.abort()
+  try {
+    await request('cancel', { requestId: current.id }, AbortSignal.timeout(2000))
+  } catch {
+    // The stream disconnect also cancels work on the server.
+  } finally {
+    cancelling.value = false
+  }
+}
 async function send(text) {
   if (!text.trim() || busy.value) return
   busy.value = true
+  job = { id: crypto.randomUUID(), controller: new AbortController() }
+  const signal = job.controller.signal
   pending.value = text
   draft.value = ''
   steps.value = []
@@ -235,13 +286,19 @@ async function send(text) {
   changed.value = []
   scroll()
   try {
-    const r = await request('chat', {
-      text,
-      selected: selected.value,
-      simulation: settings.value,
-    })
+    const r = await request(
+      'chat',
+      {
+        text,
+        selected: selected.value,
+        simulation: settings.value,
+        requestId: job.id,
+      },
+      signal,
+    )
     let buffer = ''
     for await (const part of r.body.pipeThrough(new TextDecoderStream())) {
+      signal.throwIfAborted()
       const lines = (buffer + part).split('\n')
       buffer = lines.pop()
       for (const line of lines) {
@@ -258,7 +315,18 @@ async function send(text) {
           analysis.value = output?.mode === 'simulation' ? null : output || null
           layout.value = event
           if (proposal) setPreview(trial || null)
-          if (trial) openLibrary()
+          if (trial) {
+            openLibrary()
+            const rows = trial.optimization?.alternatives || [{ name: 'AI 试摆', items: trial.items }]
+            remember([
+              ...rows.map((row) => ({
+                name: 'AI · ' + row.name,
+                items: row.items,
+                settings: trial.settings,
+              })),
+              { name: '试摆前', items: layout.value.items, settings: settings.value },
+            ])
+          }
 
           pending.value = ''
           selected.value = ''
@@ -268,11 +336,12 @@ async function send(text) {
     }
     if (pending.value) throw Error('连接中断，请刷新查看结果')
   } catch (e) {
-    draft.value = text
-    error.value = e.message
+    if (!draft.value) draft.value = text
+    error.value = signal.aborted ? '已停止，图纸未更改。' : e.message
     pending.value = ''
     steps.value = []
   } finally {
+    job = null
     busy.value = false
     scroll()
   }
@@ -324,6 +393,8 @@ onMounted(() => action('state'))
       :placing="placing"
       :angle="angle"
       @edit="edit"
+      :picking="picking"
+      @endpoint="pickEndpoint"
       @cancel="choose()"
       :analysis="analysis"
       :simulation="simulation"
@@ -369,6 +440,9 @@ onMounted(() => action('state'))
       <SimulationPanel
         v-if="simulation && panel"
         :result="simulation"
+        :items="layout.items"
+        :picking="picking"
+        @pick="picking = picking === $event ? '' : $event"
         :focus="focus"
         :motion="motion"
         @update="configure"
@@ -390,7 +464,7 @@ onMounted(() => action('state'))
           <template v-for="(m, j) in layout.history" :key="j">
             <details v-if="!pending && j === layout.history.length - 1 && steps.length > 1">
               <summary><Check />查看工具调用</summary>
-              <div v-for="s in steps.slice(1)" :key="s.step">
+              <div v-for="s in steps.slice(1).filter((s) => !s.tested)" :key="s.step">
                 {{ s.tool }} · {{ s.step }}
                 <pre v-if="s.actions">{{ JSON.stringify(s.actions, null, 2) }}</pre>
               </div>
@@ -416,6 +490,13 @@ onMounted(() => action('state'))
               <b><WandSparkles />正在优化通行</b>
               <div v-for="step in steps.filter((s) => s.round || s.notes)"><Check />{{ step.step }}</div>
             </div>
+            <progress
+              v-if="progress"
+              class="search-progress"
+              :value="progress.tested"
+              :max="progress.budget"
+              aria-label="已模拟方案数"
+            ></progress>
             <div class="thinking"><LoaderCircle class="spin" />{{ steps.at(-1)?.step || '连接中' }}</div>
           </template>
         </div>
@@ -460,7 +541,16 @@ onMounted(() => action('state'))
               </button>
               <span v-else class="preflight"><Check />确认后应用</span
               ><small>{{ layout.configured ? 'DeepSeek' : '等待配置' }}</small>
-              <button class="primary" :disabled="busy || !draft.trim()" title="发送" @click="send(draft)">
+              <button v-if="pending" type="button" class="stop-job" :disabled="cancelling" @click="stop">
+                <X />停止
+              </button>
+              <button
+                v-else
+                class="primary"
+                :disabled="busy || !draft.trim()"
+                title="发送"
+                @click="send(draft)"
+              >
                 <ArrowUp />
               </button>
             </div>

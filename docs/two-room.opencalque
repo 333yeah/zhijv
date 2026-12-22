@@ -1,0 +1,249 @@
+{
+  "format": "opencalque",
+  "version": 14,
+  "id": "doc_example_44",
+  "name": "一居室 · 门洞通行测试",
+  "unit": "mm",
+  "layers": {
+    "layer_1": {
+      "id": "layer_1",
+      "name": "Walls",
+      "order": "a0"
+    },
+    "rooms": {
+      "id": "rooms",
+      "name": "Rooms",
+      "order": "a1"
+    },
+    "furniture": {
+      "id": "furniture",
+      "name": "Furniture",
+      "order": "a2",
+      "color": "#5b6472"
+    },
+    "notes": {
+      "id": "notes",
+      "name": "Dimensions and notes",
+      "order": "a3",
+      "color": "#1d4ed8"
+    }
+  },
+  "nodes": {
+    "page_1": {
+      "id": "page_1",
+      "name": "Ground floor",
+      "parent": null,
+      "order": "a0",
+      "type": "page"
+    },
+    "n_example1": {
+      "id": "n_example1",
+      "order": "a1",
+      "parent": "page_1",
+      "layer": "layer_1",
+      "type": "wall",
+      "a": {
+        "x": 0,
+        "y": 0
+      },
+      "b": {
+        "x": 8400,
+        "y": 0
+      },
+      "thickness": 200
+    },
+    "n_example2": {
+      "id": "n_example2",
+      "order": "a2",
+      "parent": "page_1",
+      "layer": "layer_1",
+      "type": "wall",
+      "a": {
+        "x": 8400,
+        "y": 0
+      },
+      "b": {
+        "x": 8400,
+        "y": 5200
+      },
+      "thickness": 200
+    },
+    "n_example3": {
+      "id": "n_example3",
+      "order": "a3",
+      "parent": "page_1",
+      "layer": "layer_1",
+      "type": "wall",
+      "a": {
+        "x": 8400,
+        "y": 5200
+      },
+      "b": {
+        "x": 0,
+        "y": 5200
+      },
+      "thickness": 200
+    },
+    "n_example4": {
+      "id": "n_example4",
+      "order": "a4",
+      "parent": "page_1",
+      "layer": "layer_1",
+      "type": "wall",
+      "a": {
+        "x": 0,
+        "y": 5200
+      },
+      "b": {
+        "x": 0,
+        "y": 0
+      },
+      "thickness": 200
+    },
+    "n_example5": {
+      "id": "n_example5",
+      "order": "a5",
+      "parent": "page_1",
+      "layer": "layer_1",
+      "type": "wall",
+      "a": {
+        "x": 4600,
+        "y": 0
+      },
+      "b": {
+        "x": 4600,
+        "y": 5200
+      },
+      "thickness": 200
+    },
+    "n_example6": {
+      "id": "n_example6",
+      "order": "a6",
+      "parent": "page_1",
+      "layer": "layer_1",
+      "type": "parametric",
+      "kind": "arch.door",
+      "x": 4600,
+      "y": 2200,
+      "rotation": 90,
+      "props": {
+        "width": 750
+      }
+    },
+    "n_example7": {
+      "id": "n_example7",
+      "order": "a7",
+      "parent": "page_1",
+      "layer": "layer_1",
+      "type": "parametric",
+      "kind": "arch.door",
+      "x": 500,
+      "y": 5200,
+      "props": {
+        "width": 1000
+      }
+    },
+    "n_example8": {
+      "id": "n_example8",
+      "order": "a8",
+      "parent": "page_1",
+      "layer": "rooms",
+      "type": "room",
+      "name": "起居室",
+      "x": 1800,
+      "y": 2900,
+      "size": 200
+    },
+    "n_example9": {
+      "id": "n_example9",
+      "order": "a9",
+      "parent": "page_1",
+      "layer": "rooms",
+      "type": "room",
+      "name": "卧室",
+      "x": 6400,
+      "y": 2700,
+      "size": 200
+    },
+    "n_example10": {
+      "id": "n_example10",
+      "order": "aa",
+      "parent": "page_1",
+      "layer": "furniture",
+      "type": "parametric",
+      "kind": "arch.sofa.corner",
+      "name": "沙发",
+      "x": 400,
+      "y": 300,
+      "props": {}
+    },
+    "n_example11": {
+      "id": "n_example11",
+      "order": "ab",
+      "parent": "page_1",
+      "layer": "furniture",
+      "type": "parametric",
+      "kind": "furn.bed",
+      "name": "双人床",
+      "props": {
+        "width": 1600,
+        "length": 2000
+      },
+      "x": 6200,
+      "y": 280
+    },
+    "n_example12": {
+      "id": "n_example12",
+      "order": "ac",
+      "parent": "page_1",
+      "layer": "furniture",
+      "type": "parametric",
+      "kind": "arch.wardrobe",
+      "name": "衣柜",
+      "props": {
+        "width": 1500,
+        "depth": 600
+      },
+      "x": 6200,
+      "y": 4400
+    },
+    "n_example13": {
+      "id": "n_example13",
+      "order": "ad",
+      "parent": "page_1",
+      "layer": "furniture",
+      "type": "rect",
+      "name": "茶几",
+      "x": 1900,
+      "y": 3350,
+      "width": 1100,
+      "height": 550
+    }
+  },
+  "materials": {
+    "oak-parquet": {
+      "id": "oak-parquet",
+      "name": "Oak parquet",
+      "fill": "#dcc095",
+      "pattern": {
+        "kind": "Planks"
+      }
+    },
+    "tiles": {
+      "id": "tiles",
+      "name": "Tiles",
+      "fill": "#e8ebef",
+      "pattern": {
+        "kind": "Tiles"
+      }
+    },
+    "hexagonal-tiles": {
+      "id": "hexagonal-tiles",
+      "name": "Hexagonal tiles",
+      "fill": "#e6e9ec",
+      "pattern": {
+        "kind": "Hexagons"
+      }
+    }
+  }
+}

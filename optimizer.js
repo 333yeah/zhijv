@@ -30,6 +30,7 @@ function metrics(r) {
     0,
   )
   return {
+    priorityMeters: r.routes[r.priority]?.meters ?? null,
     tight,
     score: r.quality.score,
     trips: r.tripsOk,
@@ -57,6 +58,11 @@ function diagnose(list, r) {
     t.weight += weight
     return t
   }
+  if (r.priority != null) {
+    const route = r.routes[r.priority]
+    notes.add('重点路线 ' + route.name + '，单条绕行上限 ' + r.maxDetour + '%')
+    for (const key of route.id.split('/')) if (key.startsWith('item:')) target(key.slice(5), 10)
+  }
   const roomsUsed = new Set(r.routes.flatMap((route) => route.ends.map(areaAt)))
   for (const issue of inspect(list)) {
     if (roomsUsed.has(issue.room)) target(issue.id, 100)
@@ -74,7 +80,14 @@ function diagnose(list, r) {
       }
       if (!g || g.mm > p.width + 200) continue
       for (const [index, id] of g.ids.entries()) {
-        const t = target(id, route.reason ? route.count * (p.width === r.width ? 6 : 3) : 1)
+        const t = target(
+          id,
+          route === p.routes[r.priority]
+            ? 200
+            : route.reason
+              ? route.count * (p.width === r.width ? 6 : 3)
+              : 1,
+        )
         if (!t || !g.mm) continue
         const sign =
           g.ids.length === 2 ? (index === 0 ? -1 : 1) : g.pair[0] === objects[t.obj.key][0] ? -1 : 1
@@ -167,12 +180,25 @@ function scenariosFor(items, result) {
 }
 
 const detourLimit = 5
-export function crossCheck(original, candidate) {
+export function crossCheck(original, candidate, settings = {}) {
   const checks = []
   for (const [i, { scene, profiles }] of original.entries()) {
     for (const [j, before] of profiles.entries()) {
       const after = candidate[i].profiles[j]
       const diff = compareRoutes(before, after)
+      const index = settings.priority
+      let priority = null
+      if (scene === settings.scene && index != null) {
+        const a = before.routes[index],
+          b = after.routes[index]
+        if (
+          !a.reason &&
+          (b.reason ||
+            Math.round(b.meters * 100) * 100 > Math.round(a.meters * 100) * (100 + settings.maxDetour))
+        )
+          return null
+        priority = { name: a.name, before: a.meters, after: b.meters }
+      }
       if (
         diff.lost.length ||
         Math.round(diff.right * 100) * 100 > Math.round(diff.left * 100) * (100 + detourLimit)
@@ -180,6 +206,7 @@ export function crossCheck(original, candidate) {
         return null
       checks.push({
         scene,
+        priority,
         width: before.width,
         before: before.passed,
         after: after.passed,
@@ -203,8 +230,10 @@ const pressure = (m) => m.pressure.reduce((n, p) => n + p.trips, 0)
 // One extra move costs one point, plus one point per metre of travel.
 const utility = (row) => row.stats.score - row.actions.length - travel(row.actions) / 1000
 const compare = (a, b) =>
+  Number(a.stats.priorityMeters === null) - Number(b.stats.priorityMeters === null) ||
   b.stats.trips - a.stats.trips ||
   pressure(b.stats) - pressure(a.stats) ||
+  a.stats.priorityMeters - b.stats.priorityMeters ||
   a.stats.tight - b.stats.tight ||
   utility(b) - utility(a) ||
   b.stats.score - a.stats.score ||
@@ -214,6 +243,12 @@ const compare = (a, b) =>
   travel(a.actions) - travel(b.actions) ||
   a.stats.meters - b.stats.meters
 function improvement(stats, original) {
+  if (
+    original.priorityMeters != null &&
+    stats.priorityMeters != null &&
+    stats.priorityMeters < original.priorityMeters
+  )
+    return true
   if (original.trips < original.total) return stats.trips > original.trips
   return (
     pressure(stats) > pressure(original) ||
@@ -237,6 +272,10 @@ function explain(original, stats) {
   if (stats.issues < original.issues) gains.push('减少 ' + (original.issues - stats.issues) + ' 处碰撞')
   if (stats.warnings < original.warnings)
     gains.push('减少 ' + (original.warnings - stats.warnings) + ' 处使用受限')
+  if (original.priorityMeters != null && stats.priorityMeters < original.priorityMeters)
+    gains.push(
+      '重点路线缩短 ' + Math.round((original.priorityMeters - stats.priorityMeters) * 100) / 100 + ' m',
+    )
   if (!gains.length) gains.push('空间质量提高 ' + (stats.score - original.score) + ' 分')
   return gains.join('，')
 }
@@ -336,9 +375,10 @@ export function optimize(list, input = {}, limits = {}, progress = () => {}) {
       const items = selectable(next)
       const result = simulate(items, settings)
       tested++
+      progress({ step: title + ' · 已模拟 ' + tested + ' 套', tested, budget: 19, title })
       if (preserves(base, result)) {
         baseline ??= scenariosFor(selectable(list), base)
-        const checks = crossCheck(baseline, scenariosFor(items, result))
+        const checks = crossCheck(baseline, scenariosFor(items, result), settings)
         if (!checks) rejected++
         else
           valid.push({
@@ -478,6 +518,20 @@ export function recommendation(run) {
   )
   const active = best.checks.find((c) => c.scene === settings.scene && c.width === settings.width)
   lines.push(walkLabel(active) + '。日常、夜间和聚餐各档均未新增受阻路线。')
+  if (active.priority) {
+    const p = active.priority
+    lines.push(
+      '重点路线 ' +
+        p.name +
+        '，' +
+        (p.before == null ? '受阻' : p.before + ' m') +
+        ' → ' +
+        (p.after == null ? '受阻' : p.after + ' m') +
+        '，单条绕行上限 ' +
+        settings.maxDetour +
+        '%。',
+    )
+  }
   if (best.remaining.length) lines.push('当前宽度仍受阻的路线有 ' + best.remaining.join('、') + '。')
   if (best.facts.length) lines.push(best.facts.slice(0, 2).join('，') + '。')
   const higher = alternatives.find((a) => a.stats.score > best.stats.score)

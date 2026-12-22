@@ -1,4 +1,5 @@
 <script setup>
+import CrowdLayer from './CrowdLayer.vue'
 import { computed } from 'vue'
 import { COLS, ROWS, STEP, traffic, reachable } from './simulation'
 const props = defineProps(['result', 'focus', 'motion'])
@@ -80,6 +81,7 @@ const conflicts = computed(() =>
       />
       <circle :cx="d.x" :cy="d.y" r="54" fill="#34415e" />
     </g>
+    <CrowdLayer v-if="result.view === 'crowd'" :result="result" :motion="motion" />
     <template v-if="result.view === 'routes' || focus >= 0">
       <g v-for="r in routes" :key="r.name" :style="{ color: r.color }">
         <template v-if="r.points.length">

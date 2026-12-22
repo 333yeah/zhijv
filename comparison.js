@@ -3,14 +3,14 @@
 export function compareRoutes(before, after) {
   if (before.routes.length !== after.routes.length || before.width !== after.width)
     throw Error('比较路线时需要相同的场景和宽度')
-  const previous = new Map(before.routes.map((r) => [r.name, r]))
+  const previous = new Map(before.routes.map((r) => [r.id ?? r.name, r]))
   let common = 0,
     left = 0,
     right = 0
   const gained = [],
     lost = []
   for (const route of after.routes) {
-    const old = previous.get(route.name)
+    const old = previous.get(route.id ?? route.name)
     if (!old || old.count !== route.count) throw Error('比较路线时需要相同的场景、宽度和频次')
     if (old.reason && !route.reason) gained.push(route.name)
     if (!old.reason && route.reason) lost.push(route.name)

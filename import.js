@@ -1,3 +1,4 @@
+import { readFloor } from './openplan.js'
 import { isDeepStrictEqual } from 'node:util'
 import { house, initial, restorePlan, selectable } from './drawing.js'
 import { catalog, offset } from './layout.js'
@@ -46,6 +47,7 @@ function fromExport(doc) {
 
 export function readProject(doc) {
   if (!doc || typeof doc !== 'object') throw Error('无效的户型文件')
+  if (doc.format === 'opencalque' && doc.id !== house.id) return { external: readFloor(doc) }
   if (doc.format === 'zhijv' && doc.version === 1 && doc.house === 'house-108') {
     return { items: selectable(restorePlan(doc.items)), settings: options(doc.settings) }
   }

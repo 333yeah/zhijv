@@ -701,3 +701,83 @@ aside > .error {
   background: #f5f3ff;
   border-color: #d8d2ff;
 }
+.simulating.picking .piece,
+.simulating.picking .fixed-object {
+  pointer-events: auto;
+  cursor: crosshair;
+}
+.endpoints select {
+  min-width: 0;
+  width: 40%;
+}
+.point-picker {
+  margin-top: 6px;
+}
+.priority-setting {
+  margin-top: 10px;
+  padding: 8px 11px;
+  background: #f6f6fc;
+  border-radius: 10px;
+  color: #4c526b;
+  font-size: 13px;
+}
+.priority-setting label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.priority-setting label + label {
+  margin-top: 6px;
+}
+.priority-setting select,
+.priority-setting input {
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px;
+  min-width: 0;
+  color: var(--ink);
+  flex: 1;
+}
+.priority-setting input {
+  margin-left: auto;
+  max-width: 64px;
+}
+.priority-setting small {
+  font-size: 12px;
+  color: var(--muted);
+  display: block;
+  margin-top: 5px;
+}
+.search-progress {
+  width: 100%;
+  height: 7px;
+  accent-color: var(--purple);
+}
+.field button.stop-job {
+  background: #fff0ed;
+  color: #b94131;
+  min-width: 78px;
+  font-size: 13px;
+  padding: 6px;
+}
+.stagger {
+  background: #f0edff;
+  color: var(--purple);
+  font-size: 13px;
+  width: 100%;
+}
+@media (max-width: 1250px) {
+  .flow-tabs button {
+    padding-inline: 8px;
+  }
+  .flow-tabs .lucide {
+    display: none;
+  }
+}
+@media (max-width: 560px) {
+  .flow-tabs button {
+    font-size: 11px;
+    padding-inline: 5px;
+  }
+}

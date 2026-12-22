@@ -1,5 +1,6 @@
 // All geometry is in mm. Shared by the Vue overlays and the server's AI tool.
-import { footprint, inspect, rooms, describe } from './layout.js'
+import { crowd } from './crowd.js'
+import { footprint, inspect, rooms, describe, objects } from './layout.js'
 import { envelope } from './geometry.js'
 
 import {
@@ -63,7 +64,13 @@ export const scenarios = {
   },
   custom: { name: '自选路线', trips: [] },
 }
-export const modes = { routes: '动线分析', heat: '人流热力图', stress: '压力测试', quality: '空间质量' }
+export const modes = {
+  routes: '动线分析',
+  heat: '人流热力图',
+  stress: '压力测试',
+  quality: '空间质量',
+  crowd: '多人避让',
+}
 export const colors = ['#5847db', '#008673', '#d85825', '#007bbf', '#ba3683', '#b27408', '#58688c', '#32842f']
 export const point = (i) => [(i % COLS) * STEP, Math.floor(i / COLS) * STEP]
 const at = (x, y) => y * COLS + x
@@ -71,12 +78,28 @@ const at = (x, y) => y * COLS + x
 // Distance to a union of oriented rectangles. Only the first metre matters.
 const doorKey = (doors) => doors.map((d) => d.angle).join('/')
 export function buildGrid(items, doors = doorStates(items)) {
-  const grid = new Float64Array(size)
-  for (let i = 0; i < size; i++) {
-    const [x, y] = point(i)
-    grid[i] = Math.max(0, Math.min(x - 150, 11850 - x, y - 150, 8850 - y, 1000))
+  const grid = gridForPlan(
+    12000,
+    9000,
+    [...[...structure, ...doors].flatMap((o) => o.parts), ...items.flatMap(footprint)],
+    150,
+  )
+  grid.doorKey = doorKey(doors)
+  return grid
+}
+
+export function gridForPlan(width, height, parts, inset = 0) {
+  const cols = Math.ceil(width / STEP) + 1,
+    rows = Math.ceil(height / STEP) + 1
+  if (cols * rows > 800000) throw Error('图纸超出网格范围')
+  const grid = new Float64Array(cols * rows)
+  grid.cols = cols
+  for (let i = 0; i < grid.length; i++) {
+    const x = (i % cols) * STEP,
+      y = Math.floor(i / cols) * STEP
+    grid[i] = Math.max(0, Math.min(x - inset, width - inset - x, y - inset, height - inset - y, 1000))
   }
-  for (const poly of [...[...structure, ...doors].flatMap((o) => o.parts), ...items.flatMap(footprint)]) {
+  for (const poly of parts) {
     const [l, t, r, b] = envelope([poly]),
       [p, q, , s] = poly
     const w = Math.hypot(q[0] - p[0], q[1] - p[1]),
@@ -84,9 +107,9 @@ export function buildGrid(items, doors = doorStates(items)) {
     const c = (q[0] - p[0]) / w,
       sn = (q[1] - p[1]) / w
     const x0 = Math.max(0, Math.floor((l - 1000) / STEP)),
-      x1 = Math.min(COLS - 1, Math.ceil((r + 1000) / STEP))
+      x1 = Math.min(cols - 1, Math.ceil((r + 1000) / STEP))
     const y0 = Math.max(0, Math.floor((t - 1000) / STEP)),
-      y1 = Math.min(ROWS - 1, Math.ceil((b + 1000) / STEP))
+      y1 = Math.min(rows - 1, Math.ceil((b + 1000) / STEP))
     for (let y = y0; y <= y1; y++)
       for (let x = x0; x <= x1; x++) {
         const dx = x * STEP - p[0],
@@ -95,19 +118,20 @@ export function buildGrid(items, doors = doorStates(items)) {
           v = -sn * dx + c * dy
         const du = Math.max(0, -u, u - w),
           dv = Math.max(0, -v, v - h),
-          i = at(x, y)
+          i = y * cols + x
         grid[i] = Math.min(grid[i], Math.sqrt(du * du + dv * dv))
       }
   }
-  grid.doorKey = doorKey(doors)
   return grid
 }
 
-const directions = [1, -1, COLS, -COLS, COLS + 1, COLS - 1, 1 - COLS, -1 - COLS]
+const neighbors = (n) => [1, -1, n, -n, n + 1, n - 1, 1 - n, -1 - n]
+const directions = neighbors(COLS)
 function allowed(grid, i, dir, radius) {
   if (grid[i + dir] < radius) return false
-  if (Math.abs(dir) === 1 || Math.abs(dir) === COLS) return true
-  const y = Math.sign(dir) * COLS
+  const cols = grid.cols ?? COLS
+  if (Math.abs(dir) === 1 || Math.abs(dir) === cols) return true
+  const y = Math.sign(dir) * cols
   return grid[i + y] >= radius && grid[i + dir - y] >= radius
 }
 
@@ -140,13 +164,18 @@ function pop(heap) {
   return head.i
 }
 export function findPath(grid, start, end, width) {
+  const size = grid.length,
+    cols = grid.cols ?? COLS
+  const dirs = cols === COLS ? directions : neighbors(cols)
+  const xy = (i) => [(i % cols) * STEP, Math.floor(i / cols) * STEP]
   const radius = width / 2
-  if (start < 0 || end < 0 || grid[start] < radius || grid[end] < radius) return []
+  if (start < 0 || end < 0 || start >= size || end >= size || grid[start] < radius || grid[end] < radius)
+    return []
   const queue = [],
     cost = new Float64Array(size).fill(Infinity),
     prev = new Int32Array(size).fill(-1),
     seen = new Uint8Array(size)
-  const [tx, ty] = point(end)
+  const [tx, ty] = xy(end)
   cost[start] = 0
   push(queue, { i: start, f: 0 })
   while (queue.length) {
@@ -158,15 +187,15 @@ export function findPath(grid, start, end, width) {
       return path.reverse()
     }
     seen[i] = 1
-    for (const dir of directions) {
+    for (const dir of dirs) {
       const j = i + dir
       if (seen[j] || !allowed(grid, i, dir, radius)) continue
-      const distance = Math.abs(dir) === 1 || Math.abs(dir) === COLS ? STEP : STEP * Math.SQRT2
+      const distance = Math.abs(dir) === 1 || Math.abs(dir) === cols ? STEP : STEP * Math.SQRT2
       const g = cost[i] + distance * (1 + 0.65 * Math.max(0, 1 - (grid[j] - radius) / 300) ** 2)
       if (g >= cost[j]) continue
       cost[j] = g
       prev[j] = i
-      const [x, y] = point(j)
+      const [x, y] = xy(j)
       push(queue, { i: j, f: g + Math.hypot(x - tx, y - ty) })
     }
   }
@@ -183,13 +212,24 @@ const stops = {
   table: ['dining', -1350, 0],
   study: ['largeDesk', 700, 850],
 }
+const validPlace = (k) => Object.hasOwn(places, k) || /^item:(?:n_[a-zA-Z0-9_-]{1,64}|j_[0-9a-f]{8})$/.test(k)
+export function placeName(items, key) {
+  if (Object.hasOwn(places, key)) return places[key]
+  const item = items.find((i) => 'item:' + i.id === key)
+  return (item ? objects[item.key][0] : '已移除的家具') + ' · ' + key.slice(-4)
+}
 function anchor(items, key) {
   if (key === 'entry') return [11400, 4600, '走廊']
   if (key === 'kitchen') return [6650, 7800, '客餐厅']
-  const [kind, u, v] = stops[key]
-  let obj = items.find((i) => i.key === kind)
+  const explicit = key.startsWith('item:')
+  let obj = explicit ? items.find((i) => 'item:' + i.id === key) : items.find((i) => i.key === stops[key][0])
   if (!obj && key === 'sofa') obj = items.find((i) => i.key === 'couch')
   if (!obj) return null
+  const [, u, v] = Object.values(stops).find(([kind]) => kind === obj.key) || [
+    obj.key,
+    0,
+    objects[obj.key][3] / 2 + 425,
+  ]
   const a = (obj.angle * Math.PI) / 180,
     c = Math.cos(a),
     s = Math.sin(a)
@@ -233,9 +273,24 @@ export function options(input = {}) {
     !Object.hasOwn(modes, view)
   )
     throw Error('请选择有效场景、宽度和视图')
-  if (!Object.hasOwn(places, from) || !Object.hasOwn(places, to) || from === to)
-    throw Error('请选择不同的起点和终点')
+  if (!validPlace(from) || !validPlace(to) || from === to) throw Error('请选择不同的起点和终点')
   const count = scene === 'custom' ? 1 : scenarios[scene].trips.length
+  const priority = input.priority ?? null,
+    maxDetour = input.maxDetour ?? 0
+  const people = input.people ?? 4,
+    interval = input.interval ?? 0
+  if (priority !== null && (!Number.isInteger(priority) || priority < 0 || priority >= count))
+    throw Error('重点路线无效')
+  if (!Number.isInteger(maxDetour) || maxDetour < 0 || maxDetour > 50) throw Error('绕行上限须为 0–50%')
+  if (
+    !Number.isInteger(people) ||
+    people < 2 ||
+    people > 8 ||
+    !Number.isInteger(interval) ||
+    interval < 0 ||
+    interval > 60
+  )
+    throw Error('请设置 2–8 人，出发间隔为 0–60 秒')
   const frequencies = input.frequencies ?? null
   if (
     frequencies !== null &&
@@ -275,7 +330,23 @@ export function options(input = {}) {
     heatLimit > 500
   )
     throw Error('行走速度或热度上限超出范围')
-  return { scene, width, from, to, view, frequencies, heatMode, doorAngles, rules, speed, heatLimit }
+  return {
+    scene,
+    width,
+    from,
+    to,
+    view,
+    priority,
+    maxDetour,
+    people,
+    interval,
+    frequencies,
+    heatMode,
+    doorAngles,
+    rules,
+    speed,
+    heatLimit,
+  }
 }
 // Each grid is immutable for its lifetime. Switching display mode, width or
 // frequency can reuse every previously solved route on that same grid.
@@ -295,7 +366,9 @@ export function solveRoutes(items, { scene, width, from, to, frequencies }, grid
     b,
     frequencies?.[i] ?? n,
   ])
-  const anchors = Object.fromEntries(Object.keys(places).map((k) => [k, anchor(items, k)]))
+  const anchors = Object.fromEntries(
+    [...new Set(trips.flatMap(([a, b]) => [a, b]))].map((k) => [k, anchor(items, k)]),
+  )
   const profiles = [...new Set([...widths, width])]
     .sort((a, b) => a - b)
     .map((w) => {
@@ -304,13 +377,13 @@ export function solveRoutes(items, { scene, width, from, to, frequencies }, grid
         const start = stops[a],
           end = stops[b]
         const cells = cachedPath(grid, start, end, w)
-        const name = places[a] + ' → ' + places[b]
+        const name = placeName(items, a) + ' → ' + placeName(items, b)
         const missing = [a, b].find((k) => !anchors[k]),
           invalid = [a, b].find((k) => stops[k] < 0)
         const reason = missing
-          ? places[missing] + '缺少设施'
+          ? placeName(items, missing) + '缺少设施'
           : invalid
-            ? places[invalid] + '附近无落脚点'
+            ? placeName(items, invalid) + '附近无落脚点'
             : !cells.length
               ? '通道受阻'
               : ''
@@ -319,6 +392,7 @@ export function solveRoutes(items, { scene, width, from, to, frequencies }, grid
         for (let i = 1; i < points.length; i++)
           mm += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1])
         return {
+          id: a + '/' + b,
           name,
           count,
           color: colors[index],
@@ -479,6 +553,17 @@ export function summary(result) {
   const heat = traffic(result)
   return {
     scene: scenarios[scene].name,
+    ...(result.view === 'crowd'
+      ? {
+          crowd: {
+            people: crowd(result).walkers.length,
+            interval: result.interval,
+            wait: crowd(result).wait,
+            seconds: crowd(result).seconds,
+            delayed: crowd(result).delayed,
+          },
+        }
+      : {}),
     speed: result.speed,
     seconds: result.seconds,
     heatLimit: result.heatLimit,
@@ -488,7 +573,8 @@ export function summary(result) {
     total,
     meters,
     issues,
-    routes: routes.map(({ name, count, meters, reason, pinch, gap }) => ({
+    routes: routes.map(({ id, name, count, meters, reason, pinch, gap }) => ({
+      id,
       name,
       count,
       meters,

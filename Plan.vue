@@ -4,6 +4,7 @@ import { modes, scenarios, COLS, ROWS, STEP, traffic } from './simulation'
 import { ref, computed, onMounted, watch, toRaw, onUnmounted } from 'vue'
 import {
   Route,
+  Users,
   RotateCw,
   Trash2,
   ChartNoAxesColumn,
@@ -39,13 +40,14 @@ const props = defineProps([
   'changed',
   'analysis',
   'simulation',
+  'picking',
   'focus',
   'motion',
   'busy',
   'placing',
   'angle',
 ])
-const emit = defineEmits(['select', 'error', 'configure', 'panel', 'edit', 'cancel'])
+const emit = defineEmits(['endpoint', 'select', 'error', 'configure', 'panel', 'edit', 'cancel'])
 const paths = ref(null),
   labels = ref(true),
   zoom = ref(100),
@@ -112,6 +114,7 @@ watch(
   },
 )
 function pick(id) {
+  if (props.picking) return emit('endpoint', id)
   if (props.simulation) return
   if (mode.value !== 'distance') {
     emit('select', id)
@@ -161,7 +164,7 @@ function cancel() {
 function escape(e) {
   if (e.key !== 'Escape' || document.querySelector('dialog[open]')) return
   cancel()
-  if (props.placing) emit('cancel')
+  if (props.placing || props.picking) emit('cancel')
   else setMode('')
 }
 onMounted(() => window.addEventListener('keydown', escape))
@@ -276,7 +279,7 @@ function drop(e) {
 }
 </script>
 <template>
-  <section class="canvas" :class="{ analyzing: mode, simulating: simulation }">
+  <section class="canvas" :class="{ analyzing: mode, simulating: simulation, picking }">
     <template v-if="simulation">
       <div class="flow-tabs">
         <button
@@ -286,7 +289,9 @@ function drop(e) {
           @click="emit('configure', { view: k })"
         >
           <component
-            :is="{ routes: Route, heat: Flame, stress: Activity, quality: ChartNoAxesColumn }[k]"
+            :is="
+              { routes: Route, heat: Flame, stress: Activity, quality: ChartNoAxesColumn, crowd: Users }[k]
+            "
           />{{ label }}
         </button>
       </div>
@@ -376,7 +381,9 @@ function drop(e) {
             {
               ghost: ghost?.item.id === i.id,
               invalid: ghost?.item.id === i.id && ghost?.error,
-              chosen: !mode && selected === i.id,
+              chosen:
+                (!mode && selected === i.id) ||
+                (simulation?.scene === 'custom' && [simulation.from, simulation.to].includes('item:' + i.id)),
               recent: !mode && changed.includes(i.id),
             },
           ]"
@@ -452,13 +459,19 @@ function drop(e) {
       }}
       <button title="取消操作" @click="escape({ key: 'Escape' })"><X /></button>
     </div>
-    <div v-if="simulation" class="flow-key">
+    <div v-if="picking" class="flow-key">
+      点击家具设为{{ picking === 'from' ? '起点' : '终点' }}<button @click="emit('cancel')">取消</button>
+    </div>
+    <div v-else-if="simulation" class="flow-key">
       <button @click="emit('panel')">
         {{ scenarios[simulation.scene].name }} · {{ simulation.width / 10 }} cm
       </button>
       <span v-if="simulation.view === 'heat'" class="heat-key"
         >0 <b /> {{ Math.round(heat.limit * 10) / 10 }}{{ simulation.heatMode === 'absolute' ? '+' : '' }} 次
         <strong v-if="heatAt !== null">此处 {{ heatAt }}</strong></span
+      >
+      <span v-else-if="simulation.view === 'crowd'"
+        >{{ simulation.people }} 人 · 间隔 {{ simulation.interval }} 秒</span
       >
       <span v-else-if="simulation.view === 'quality'" class="stress-key"
         ><i />可用<i />受限 · {{ simulation.quality.score }} 分</span

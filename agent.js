@@ -19,6 +19,22 @@ const tools = [
     parameters: {
       type: 'object',
       properties: {
+        priorityRoute: {
+          type: 'string',
+          description:
+            '仅用户明确要求重点保护某条路线时填起点编码/终点编码，例如 table/kitchen。必须属于所选场景，预设路线为 ' +
+            JSON.stringify(
+              Object.fromEntries(
+                Object.entries(scenarios).map(([k, s]) => [k, s.trips.map(([a, b]) => a + '/' + b)]),
+              ),
+            ),
+        },
+        maxDetour: {
+          type: 'integer',
+          minimum: 0,
+          maximum: 50,
+          description: '重点路线最多允许增加的百分比，0 表示不能增加。未指定请省略。',
+        },
         lockedIds: { type: 'array', items: { type: 'string' } },
         onlyIds: { type: 'array', items: { type: 'string' } },
         maxMoveMm: {
@@ -34,7 +50,7 @@ const tools = [
   {
     name: 'simulate_life',
     description:
-      '只读模拟生活动线。scene: daily 日常起居，night 夜间如厕，party 多人聚餐，custom 单条路线（指定 from,to）。view: routes 动线，heat 人流热力图，stress 空间压力测试，quality 空间评分与家具使用区。width是通行直径毫米，范围500到1200。speed为步速米/秒。起终点编码 ' +
+      '只读模拟生活动线。scene: daily 日常起居，night 夜间如厕，party 多人聚餐，custom 单条路线（指定 from,to）。view: routes 动线，heat 人流热力图，stress 空间压力测试，quality 空间评分与家具使用区，crowd 多人避让与错峰模拟。width是通行直径毫米，范围500到1200。speed为步速米/秒。起终点编码 ' +
       JSON.stringify(places),
     parameters: {
       type: 'object',
@@ -52,8 +68,10 @@ const tools = [
         width: { type: 'integer', minimum: 500, maximum: 1200 },
         speed: { type: 'number', minimum: 0.3, maximum: 2.5 },
         heatLimit: { type: 'integer', minimum: 1, maximum: 500 },
-        from: { type: 'string', enum: Object.keys(places) },
-        to: { type: 'string', enum: Object.keys(places) },
+        from: { type: 'string', description: '地点编码，或 item: 后接具体家具 id' },
+        to: { type: 'string', description: '地点编码，或 item: 后接具体家具 id' },
+        people: { type: 'integer', minimum: 2, maximum: 8 },
+        interval: { type: 'integer', minimum: 0, maximum: 60, description: '相邻两人出发间隔秒数' },
       },
       required: ['scene', 'view'],
     },
@@ -113,11 +131,11 @@ schema('check_collisions').properties = {
 
 const prompt = `你是智居，中文住宅家具布局助手。每轮先用get_layout了解当前真实状态。问距离必须调用measure_distance，不要用box估算，mm是边缘净距，centerMm为中心距。回答测距问题时同时给出净距、水平距离horizontalMm和竖直距离verticalMm，后二者为净距线段在两轴的绝对分量。fixed为true的浴缸、洗手台和马桶只能选中和测距，禁止编辑。墙面用wall或方向。问碰撞、是否挡门、能否移动必须调用check_collisions，门的blocked矩形是开门扇区的外包框，不可仅凭框判断碰撞，假设操作只预检。检查或测量后用简短中文回答，不要声称能保证安全。只调整可编辑家具，墙门窗厨卫固定。坐标单位毫米，向右和向下为正，1厘米=10毫米，角度单位度。box和房间为[左,上,右,下]，x,y是含旋转后家具中心，0°朝下。通道和卫生间不可放置。尽量留出通道，避开门、橱柜和其他家具。沙发前加茶几务必用 {"op":"add","key":"coffee","near":"沙发实际id","side":"front","gap":300}，用户指定间距时用指定值代替300，系统按沙发移动后坐标自动算位置。用户给目标但没给坐标时，自主计算并提交可行方案，不要只给建议。未经要求不增删，不改其他家具。明确指定距离或方向时严格遵守，若无法执行说明原因并询问；自由选位冲突时换位置重试。多件变更一次提交。成功后系统自动结束本轮。对象歧义时优先使用当前选中家具或最近对话，否则询问。仅在不需修改或无法完成时用短句回答，不得虚构操作成功。`
 
-async function deepseek(messages, readOnly) {
+async function deepseek(messages, readOnly, signal) {
   if (!process.env.DEEPSEEK_API_KEY) throw Error('请在服务端配置 DEEPSEEK_API_KEY')
   const response = await fetch('https://api.deepseek.com/chat/completions', {
     method: 'POST',
-    signal: AbortSignal.timeout(35000),
+    signal: AbortSignal.any([AbortSignal.timeout(35000), ...(signal ? [signal] : [])]),
     headers: { Authorization: 'Bearer ' + process.env.DEEPSEEK_API_KEY, 'Content-Type': 'application/json' },
     body: JSON.stringify({
       model: process.env.DEEPSEEK_MODEL || 'deepseek-flash',
@@ -191,10 +209,10 @@ function trialReport(log, actions, before, after) {
   )
   return lines.join('\n')
 }
-async function search(list, settings, args, emit, local = false) {
+async function search(list, settings, args, emit, signal, local = false) {
   const tool = 'optimize_layout'
   emit({ tool, step: (local ? '本地搜索' : '自主优化') + ' · 正在检测门扇、动线与使用区' })
-  const run = await runSearch(list, settings, args, emit)
+  const run = await runSearch(list, settings, args, emit, signal)
   const best = run.alternatives[0]
   const preview = best ? { items: best.items, settings, optimization: run } : undefined
   emit({
@@ -207,7 +225,17 @@ async function search(list, settings, args, emit, local = false) {
   })
   return { next: list, log: [], reply: (local ? '本次使用本地模拟搜索。\n' : '') + recommendation(run) }
 }
-export async function chat(list, history, text, selected, emit, ask = deepseek, readOnly = false, context) {
+export async function chat(
+  list,
+  history,
+  text,
+  selected,
+  emit,
+  ask = deepseek,
+  readOnly = false,
+  context,
+  signal,
+) {
   const all = selectable(list)
   // Fallback only for a simple unconstrained goal. Never discard a user's
   // room, distance or furniture constraints if the language model is offline.
@@ -221,10 +249,12 @@ export async function chat(list, history, text, selected, emit, ask = deepseek, 
       ...current,
       ...args,
       doorAngles: { ...current.doorAngles, ...args.doorAngles },
+      priority: args.scene && args.scene !== current.scene ? null : current.priority,
+      maxDetour: current.maxDetour,
       frequencies: args.scene && args.scene !== current.scene ? null : current.frequencies,
     })
   const simulationPrompt =
-    '当用户提出改善通行、自动优化家具布局、优化动线、推荐多套方案等目标且未给具体摆法，先 get_layout 再立即调用 optimize_layout，一次即可，系统自动循环复测。不得自行替用户指定范围或改变模拟参数，未提到参数时传空对象，不要先做单一试摆。保留指定的锁定家具、位移和场景限制。仅问分析或已给出具体移动指令时不调用自主优化。单一试摆时用check_collisions的actions及场景参数，before和after分别是原方案和候选模拟，用不超过150字的纯文本简述评分与可达变化，禁止Markdown表格。gap仅为路线附近局部边界间距，不是两家具整体净距，不能据此判断使用区达标，提醒点击方案对比后才应用。用户问步行、路线、生活模拟、人流热力图、拥堵、通行、空间压力、空间质量评分、开门角度、家具使用空间时，先get_layout，再调用simulate_life，不能用直线测距代替。指定两地点用custom，起夜用night。每条路线meters是单次距离，总meters是可达行程按预设次数累计距离。输出简短中文结论，区分热度和真实拥堵、开门冲突与开门后可达性，不要臆测卡点、尺寸或安全性。除非明确要求改图，只做分析。界面会自动切换到所选视图。当前场景参数：' +
+    '当用户提出改善通行、自动优化家具布局、优化动线、推荐多套方案等目标且未给具体摆法，先 get_layout 再立即调用 optimize_layout，一次即可，系统自动循环复测。不得自行替用户指定范围或改变模拟参数，未提到参数时传空对象，不要先做单一试摆。保留指定的锁定家具、位移和场景限制。仅问分析或已给出具体移动指令时不调用自主优化。单一试摆时用check_collisions的actions及场景参数，before和after分别是原方案和候选模拟，用不超过150字的纯文本简述评分与可达变化，禁止Markdown表格。gap仅为路线附近局部边界间距，不是两家具整体净距，不能据此判断使用区达标，提醒点击方案对比后才应用。用户问步行、路线、生活模拟、人流热力图、拥堵、通行、空间压力、空间质量评分、开门角度、家具使用空间时，先get_layout，再调用simulate_life，不能用直线测距代替。指定两地点用custom，起夜用night。优先保留面板的重点路线和具体家具端点，用户具体指定某件家具时用 item: 后接真实 id 作为自选路线端点。多人避让时调用 simulate_life 的 crowd，结果为固定路径依次让行的估计。每条路线meters是单次距离，总meters是可达行程按预设次数累计距离。输出简短中文结论，区分热度和真实拥堵、开门冲突与开门后可达性，不要臆测卡点、尺寸或安全性。除非明确要求改图，只做分析。界面会自动切换到所选视图。当前场景参数：' +
     JSON.stringify(current)
   const messages = [
     {
@@ -244,9 +274,12 @@ export async function chat(list, history, text, selected, emit, ask = deepseek, 
   for (let round = 0; round < 5; round++) {
     let msg
     try {
-      msg = await ask(messages, readOnly)
+      signal?.throwIfAborted()
+      msg = await ask(messages, readOnly, signal)
+      signal?.throwIfAborted()
     } catch (error) {
-      if (genericGoal) return search(list, options(context), {}, emit, true)
+      signal?.throwIfAborted()
+      if (genericGoal) return search(list, options(context), {}, emit, signal, true)
       if (report) return { next: list, log: [], reply: report }
       throw error
     }
@@ -279,11 +312,26 @@ export async function chat(list, history, text, selected, emit, ask = deepseek, 
         } else if (call.function.name === 'optimize_layout' && read) {
           const args = JSON.parse(call.function.arguments)
           const { scene, width, from, to } = args
-          const settings = config(
-            Object.fromEntries(Object.entries({ scene, width, from, to }).filter(([, v]) => v !== undefined)),
-          )
-          const limits = constraints(list, args)
-          return search(list, settings, limits, emit)
+          let settings = genericGoal
+            ? options(context)
+            : config(
+                Object.fromEntries(
+                  Object.entries({ scene, width, from, to }).filter(([, v]) => v !== undefined),
+                ),
+              )
+          if (!genericGoal && (args.priorityRoute !== undefined || args.maxDetour !== undefined)) {
+            const routes =
+              settings.scene === 'custom' ? [[settings.from, settings.to]] : scenarios[settings.scene].trips
+            const priority =
+              args.priorityRoute === undefined
+                ? settings.priority
+                : routes.findIndex(([a, b]) => a + '/' + b === args.priorityRoute)
+            if (priority == null || priority < 0)
+              throw Error('请选择当前场景内的一条重点路线，或先设置自选路线')
+            settings = options({ ...settings, priority, maxDetour: args.maxDetour ?? settings.maxDetour })
+          }
+          const limits = constraints(list, genericGoal ? {} : args)
+          return search(list, settings, limits, emit, signal)
         } else if (call.function.name === 'simulate_life' && read) {
           const settings = config(JSON.parse(call.function.arguments))
           current = settings

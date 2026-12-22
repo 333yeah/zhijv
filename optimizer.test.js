@@ -66,12 +66,15 @@ test('the model can scope search to a single movable item in a changed layout, w
   const events = [],
     calls = [
       ['get_layout', {}],
-      ['optimize_layout', { onlyIds: [table.id], maxMoveMm: 250, maxItems: 1 }],
+      [
+        'optimize_layout',
+        { onlyIds: [table.id], maxMoveMm: 250, maxItems: 1, priorityRoute: 'table/kitchen', maxDetour: 5 },
+      ],
     ]
   const answer = await chat(
     source,
     [],
-    '优化通行，只能移动餐桌，最多25厘米',
+    '优化通行，只能移动餐桌，最多25厘米，重点保护餐桌到厨房，最多绕行5%',
     null,
     (e) => events.push(e),
     async (_, readOnly) => {
@@ -88,7 +91,7 @@ test('the model can scope search to a single movable item in a changed layout, w
   assert.equal(answer.next, source)
   assert.deepEqual(answer.log, [])
   const { preview } = events.at(-1)
-  assert.deepEqual(preview.settings, context)
+  assert.deepEqual(preview.settings, { ...context, priority: 5, maxDetour: 5 })
   assert.ok(preview.optimization.alternatives.length >= 1)
   for (const row of preview.optimization.alternatives) {
     assert.equal(

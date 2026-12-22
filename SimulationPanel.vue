@@ -1,10 +1,11 @@
 <script setup>
 import { computed, watch, ref } from 'vue'
 import { ArrowRight, CircleAlert, Footprints, Pause, Play, Settings2 } from '@lucide/vue'
+import { crowd, runCrowd } from './crowd'
 import { defaults, ruleLabels } from './spatial'
-import { scenarios, places, widths, traffic, options } from './simulation'
-const props = defineProps(['result', 'focus', 'motion'])
-const emit = defineEmits(['update', 'focus', 'motion', 'chat'])
+import { scenarios, places, placeName, widths, traffic, options } from './simulation'
+const props = defineProps(['result', 'focus', 'motion', 'items', 'picking'])
+const emit = defineEmits(['pick', 'update', 'focus', 'motion', 'chat'])
 const r = computed(() => props.result)
 const scroller = ref()
 watch(
@@ -13,6 +14,8 @@ watch(
     scroller.value.scrollTop = 0
   },
 )
+const group = computed(() => crowd(r.value))
+const stagger = computed(() => runCrowd({ ...r.value, interval: r.value.interval === 0 ? 5 : 0 }))
 const heat = computed(() => traffic(r.value))
 function frequency(i, input) {
   const frequencies = r.value.routes.map((route) => route.count)
@@ -24,6 +27,15 @@ function endpoint(key, value) {
   const other = key === 'from' ? 'to' : 'from'
   emit('update', { [key]: value, ...(r.value[other] === value ? { [other]: r.value[key] } : {}) })
 }
+const endpoints = computed(() => {
+  const keys = new Set([
+    ...Object.keys(places),
+    ...props.items.map((i) => 'item:' + i.id),
+    r.value.from,
+    r.value.to,
+  ])
+  return Object.fromEntries([...keys].map((key) => [key, placeName(props.items, key)]))
+})
 const highlighted = computed(() => r.value.routes[props.focus])
 const barriers = computed(() =>
   r.value.routes
@@ -65,12 +77,49 @@ function setNumber(key, input, min, max, scale = 1) {
     </div>
     <div v-if="r.scene === 'custom'" class="endpoints">
       <select aria-label="起点" :value="r.from" @change="endpoint('from', $event.target.value)">
-        <option v-for="(label, k) in places" :key="k" :value="k">{{ label }}</option>
+        <option v-for="(label, k) in endpoints" :key="k" :value="k">{{ label }}</option>
       </select>
       <ArrowRight />
       <select aria-label="终点" :value="r.to" @change="endpoint('to', $event.target.value)">
-        <option v-for="(label, k) in places" :key="k" :value="k">{{ label }}</option>
+        <option v-for="(label, k) in endpoints" :key="k" :value="k">{{ label }}</option>
       </select>
+    </div>
+    <div v-if="r.scene === 'custom'" class="scenes point-picker">
+      <button
+        v-for="(name, key) in { from: '起点', to: '终点' }"
+        :aria-pressed="picking === key"
+        @click="emit('pick', key)"
+      >
+        {{ picking === key ? '取消选取' : '图上选' + name }}
+      </button>
+    </div>
+    <div class="priority-setting">
+      <label
+        >重点路线
+        <select
+          aria-label="重点路线"
+          :value="r.priority ?? ''"
+          @change="
+            emit('update', { priority: $event.target.value === '' ? null : Number($event.target.value) })
+          "
+        >
+          <option value="">不指定</option>
+          <option v-for="(route, i) in r.routes" :value="i">{{ route.name }}</option>
+        </select>
+      </label>
+      <label v-if="r.priority != null"
+        >单条绕行上限
+        <input
+          type="number"
+          min="0"
+          max="50"
+          aria-label="单条绕行上限"
+          :value="r.maxDetour"
+          @change="setNumber('maxDetour', $event.target, 0, 50)"
+        />
+        %
+      </label>
+      <small v-if="r.priority != null">自主优化时逐档复核，0% 表示这条路线不能变长。</small>
     </div>
     <div class="sim-title">通行宽度 <small>圆形占地直径</small></div>
     <div class="profile">
@@ -123,7 +172,57 @@ function setNumber(key, input, min, max, scale = 1) {
       </button>
       <small>{{ r.quality.blocked }} 次受阻 · {{ r.quality.warnings }} 处使用受限</small>
     </div>
-    <template v-if="r.view === 'quality'">
+    <template v-if="r.view === 'crowd'">
+      <div class="sim-title">
+        多人避让
+        <button @click="emit('motion')">
+          <Pause v-if="motion" /><Play v-else />{{ motion ? '暂停' : '播放' }}
+        </button>
+      </div>
+      <label class="param"
+        >人数（2–8）<input
+          aria-label="模拟人数"
+          type="number"
+          min="2"
+          max="8"
+          :value="r.people"
+          @change="setNumber('people', $event.target, 2, 8)"
+      /></label>
+      <label class="param"
+        >出发间隔（秒）<input
+          aria-label="出发间隔"
+          type="number"
+          min="0"
+          max="60"
+          :value="r.interval"
+          @change="setNumber('interval', $event.target, 0, 60)"
+      /></label>
+      <div v-if="group.walkers.length">
+        <div class="stats">
+          <div>
+            <small>发生等待</small><strong>{{ group.delayed }} 人</strong>
+          </div>
+          <div>
+            <small>合计等待</small><strong>{{ group.wait }} s</strong>
+          </div>
+          <div>
+            <small>全部到达</small><strong>{{ group.seconds }} s</strong>
+          </div>
+        </div>
+        <button class="stagger" @click="emit('update', { interval: r.interval === 0 ? 5 : 0 })">
+          {{ r.interval === 0 ? '改为间隔 5 秒' : '改为同时出发' }} · 预计共等待 {{ stagger.wait }} 秒
+        </button>
+        <div v-for="(w, i) in group.walkers" class="zone-row">
+          <span>{{ i + 1 }} · {{ w.name }}</span
+          >第 {{ w.start / 10 }} 秒出发，累计等待 {{ w.wait }} 秒
+        </div>
+      </div>
+      <p v-else>没有可模拟的通行路线，请调整宽度或端点。</p>
+      <p class="sim-explain">
+        每人走一趟，优先分配重点路线，再依次分配可达路线，轮完后反向。按编号依次让行，必要时在起点外等待。仅估算固定路径上的相遇，不计每日频次。
+      </p>
+    </template>
+    <template v-else-if="r.view === 'quality'">
       <div class="quality-table">
         <div class="score-status">
           <b>{{ r.quality.score }} 分</b> {{ r.tripsOk }} / {{ r.total }} 次可达 ·
@@ -232,7 +331,7 @@ function setNumber(key, input, min, max, scale = 1) {
     <div class="journeys">
       <div class="trip-row" v-for="(route, i) in r.routes" :key="route.name">
         <button :aria-pressed="focus === i" @click="emit('focus', focus === i ? -1 : i)">
-          <span :style="{ background: route.color }"></span>{{ route.name }}
+          <span :style="{ background: route.color }"></span>{{ r.priority === i ? '★ ' : '' }}{{ route.name }}
           <b :class="{ bad: route.reason }">{{ route.reason ? '未通过' : route.meters + ' m' }}</b>
         </button>
         <label
@@ -261,7 +360,7 @@ function setNumber(key, input, min, max, scale = 1) {
     <details class="notes">
       <summary>如何计算？</summary>
       使用 25 mm 网格绕开墙体、家具和门扇，门厚假设为 40
-      mm。净宽取沿途识别到的障碍边界间距。红叉标记参考路径窄点或可定位的端点，单处改善后仍需复测。累计距离只含可达行程，热度按假设次数叠加。评分用于同一场景下比较方案，不作安全认证。未模拟多人避让或轮椅转弯。
+      mm。净宽取沿途识别到的障碍边界间距。红叉标记参考路径窄点或可定位的端点，单处改善后仍需复测。累计距离只含可达行程，热度按假设次数叠加。评分用于同一场景下比较方案，不作安全认证。多人避让独立估算，未模拟轮椅转弯。
     </details>
     <button class="ask" @click="emit('chat')">向布局助手询问这个场景 <ArrowRight /></button>
   </div>

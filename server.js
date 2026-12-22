@@ -85,6 +85,11 @@ export const server = createServer(async (req, res) => {
   }
   const s = sessions.get(key)
   s.time = Date.now()
+  if (path === '/cancel') {
+    if (s.job && s.job.id === data.requestId) s.job.controller.abort()
+    res.setHeader('Content-Type', 'application/json')
+    return res.end('{}')
+  }
   if (s.busy) return fail(409, '请等待当前调整完成')
   // A duplicated tab can share a session ID with an older view. Compare
   // before any work, while this session is idle. /state refreshes the view.
@@ -139,8 +144,13 @@ export const server = createServer(async (req, res) => {
     requests.push(Date.now())
     active++
     s.busy = true
+    const controller = new AbortController()
+    s.job = { id: data.requestId || crypto.randomUUID(), controller }
+    res.once('close', () => {
+      if (!res.writableEnded) controller.abort()
+    })
     res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'X-Accel-Buffering': 'no' })
-    const emit = (obj) => res.write(JSON.stringify(obj) + '\n')
+    const emit = (obj) => !controller.signal.aborted && res.write(JSON.stringify(obj) + '\n')
     try {
       emit({ step: '正在理解需求' })
       const { reply } = await chat(
@@ -152,7 +162,9 @@ export const server = createServer(async (req, res) => {
         undefined,
         true,
         data.simulation,
+        controller.signal,
       )
+      controller.signal.throwIfAborted()
       // All model calls are previews. Only explicit user actions write the drawing.
       s.history = [
         ...s.history,
@@ -161,6 +173,7 @@ export const server = createServer(async (req, res) => {
       ].slice(-30)
       emit({ ...view(s), log: [] })
     } catch (e) {
+      if (controller.signal.aborted) return
       emit({
         error: /^(DeepSeek|请在服务端|未找到|模型未|模拟超时|模拟中断)/.test(e.message)
           ? e.message
@@ -168,6 +181,7 @@ export const server = createServer(async (req, res) => {
       })
     } finally {
       active--
+      s.job = null
       s.busy = false
       res.end()
     }
