@@ -1,4 +1,5 @@
 <script setup>
+import DecisionPanel from './DecisionPanel.vue'
 import DayResult from './DayResult.vue'
 import Guidance from './Guidance.vue'
 import {savedFloors,savedFloorsKey,restoreFloor} from './floorProjects'
@@ -15,7 +16,7 @@ import { customSource, parseFloorText } from './customPlan'
 import FlowLayer from './FlowLayer.vue'
 const props = defineProps([
   'items',
-  'preview',
+  'preview','prefs',
   'settings',
   'busy',
   'error',
@@ -24,10 +25,10 @@ const props = defineProps([
   'parseProject',
   'saveMode','floorDoc','floorName','sampleActive',
 ])
-const emit = defineEmits(['close', 'apply', 'discard', 'saved', 'open','sample'])
+const emit = defineEmits(['close','preferences', 'apply', 'discard', 'saved', 'open','sample'])
 const floorRows=ref([])
 function openSavedFloor(row){
-  try{emit('open',restoreFloor(row.doc),row.name)}
+  try{emit('open',restoreFloor(row.doc),row.name,row.prefs)}
   catch(e){notice.value=e.message}
 }
 function deleteFloor(row){
@@ -116,6 +117,7 @@ const trials = computed(() => {
   const rows = run.value?.alternatives || [{ name: 'AI 试摆', items: props.preview.items }]
   return rows.map((p, i) => ({
     ...p,
+    ...(p.metrics ? {name:'方案 ' + 'ABC'[p.order ?? i] + (i ? '' : ' · 推荐')} : {}),
     id: i === 0 ? 'preview' : 'candidate-' + i,
     settings: props.preview.settings,
     trial: true,
@@ -153,11 +155,6 @@ const chosenSettings = computed(() => {
 const current = computed(() => chosen(left.value)),
   other = computed(() => chosen(right.value))
 const selectedTrial = computed(() => [other.value, current.value].find((p) => p?.trial))
-const higher = computed(() =>
-  trials.value.find(
-    (p) => p.stats?.score > trials.value[0].stats.score && p.actions.length > trials.value[0].actions.length,
-  ),
-)
 const a = computed(() => simulate(current.value.items, chosenSettings.value))
 const b = computed(() => other.value && simulate(other.value.items, chosenSettings.value))
 const walk = computed(() => b.value && compareRoutes(a.value, b.value))
@@ -283,7 +280,7 @@ function save(candidate) {
     try{
       const rows=savedFloors(localStorage)
       if(rows.some(r=>r.name===title)){notice.value='已有同名方案，请换个名字。';return}
-      localStorage.setItem(savedFloorsKey,JSON.stringify([{name:title,id,doc:props.floorDoc},...rows]))
+      localStorage.setItem(savedFloorsKey,JSON.stringify([{name:title,id,doc:props.floorDoc,prefs:props.prefs},...rows]))
       emit('saved',title)
     }catch{notice.value='本机存储不可用，请导出文件备份。'}
     return
@@ -291,6 +288,7 @@ function save(candidate) {
   const row = {
     id,
     name: title,
+    prefs: props.prefs,
     items: candidate ? selectedTrial.value.items : props.items,
     settings: candidate ? selectedTrial.value.settings : props.settings,
   }
@@ -358,7 +356,9 @@ function pick(side, id) {
         <button title="关闭方案库" @click="emit('close')"><X /></button>
       </div>
       <template v-if="run">
-        <div class="trial-cards">
+        <DecisionPanel v-if="trials[0]?.metrics" sample :rows="trials" :prefs="prefs" :current="trials.indexOf(selectedTrial)"
+          @pick="pickTrial(trials[$event])" @change="emit('preferences',$event); pickTrial(trials[0])" />
+        <div v-else class="trial-cards">
           <button
             v-for="p in trials"
             :key="p.id"
@@ -377,11 +377,8 @@ function pick(side, id) {
           :before="current.id === 'now' ? a : null" :after="other?.trial ? b : null"
           :facts="selectedTrial.facts" :changes="selectedTrial.changes" />
         <div v-else-if="selectedTrial" class="rationale">
-          <b>{{ selectedTrial.name }}</b> {{ selectedTrial.reason }}。<template
-            v-if="selectedTrial.id === 'preview' && higher"
-            >与 {{ higher.stats.score }} 分方案相比，少移动
-            {{ higher.actions.length - selectedTrial.actions.length }} 件家具。</template
-          >
+          <b>{{ selectedTrial.name }}</b> {{ selectedTrial.reason }}。
+          <span v-if="selectedTrial.stats.issues" class="loss">仍有 {{ selectedTrial.stats.issues }} 处冲突。</span>
           <span v-if="selectedTrial.stats.trips < selectedTrial.stats.total"
             >仍有 {{ selectedTrial.stats.total - selectedTrial.stats.trips }} 次行程受阻。</span
           >
@@ -530,7 +527,7 @@ function pick(side, id) {
               v-if="p.id !== 'now'"
               class="primary"
               :disabled="busy || uploading"
-              @click="emit('apply', p.items, chosenSettings)"
+              @click="emit('apply', p.items, chosenSettings, p.prefs)"
             >
               {{
                 p.trial

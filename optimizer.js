@@ -2,7 +2,10 @@ import { focusGain } from './guidance.js'
 // All proposals use offsets from the original drawing. Never carry a rounded
 // position or an altered simulation setting from one trial to another.
 import { change, describe, inspect, objects } from './layout.js'
-import { selectable } from './drawing.js'
+import { selectable, house } from './drawing.js'
+import { assess, compareChoices } from './decision.js'
+import { readFloor } from './openplan.js'
+const sampleWindows = readFloor(house).windows
 import { usageZones } from './spatial.js'
 import { compareRoutes } from './comparison.js'
 import { distinctive } from './optimizationReport.js'
@@ -433,6 +436,8 @@ export function optimize(list, input = {}, limits = {}, progress = () => {}) {
   }
   evaluate('优选微调', refined, 6)
   const better = valid.filter((row) => limits.guided || improvement(row.stats, original))
+  for (const row of better) row.metrics = assess(row, null, sampleWindows)
+  better.sort((a,b) => compareChoices(a,b,limits.prefs))
   const shortlist = []
   // Offer a smaller intervention alongside the strongest combined proposal.
   const simple = better.slice().sort((a, b) => a.actions.length - b.actions.length || compare(a, b))[0]
@@ -442,7 +447,7 @@ export function optimize(list, input = {}, limits = {}, progress = () => {}) {
     shortlist.push(row)
     if (shortlist.length === 3) break
   }
-  const alternatives = (limits.dayRank ? better : shortlist).map((row, i) => ({
+  const alternatives = (limits.dayRank ? better : shortlist.sort((a,b) => compareChoices(a,b,limits.prefs))).map((row, i) => ({
     ...row,
     name: i === 0 ? '推荐方案' : '备选 ' + i,
     moveMm: travel(row.actions),

@@ -32,6 +32,7 @@ const quote = computed(() =>
       <b v-if="route(before) && route(after)"
         >{{ route(before).name }}　{{ status(route(before)) }} → {{ status(route(after)) }}</b
       >
+      <b v-else-if="route(before)">重点检查 {{ route(before).name }} · {{ status(route(before)) }}</b>
       <b v-else-if="info.route">重点检查 {{ info.route }}</b>
     </div>
     <div v-if="changes?.length">

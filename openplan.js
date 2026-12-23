@@ -64,10 +64,11 @@ export function readFloor(doc) {
     fail('图纸需在 1–24 米范围内，外框面积不超过约 490 平方米')
   const walls = [],
     doors = [],
+    windows = [],
     rooms = [],
     furniture = []
-  const openings = nodes.filter((n) => n.kind === 'arch.door')
-  if (openings.length > 60) fail('门洞数量超过限制')
+  const openings = nodes.filter((n) => n.kind === 'arch.door' || n.kind === 'arch.window')
+  if (openings.filter(n => n.kind === 'arch.door').length > 60) fail('门洞数量超过限制')
   const used = new Set()
   const segments = lines.map((n) => {
     const horizontal = n.a.y === n.b.y
@@ -85,12 +86,19 @@ export function readFloor(doc) {
     for (const o of openings) {
       const angle = o.rotation ?? 0,
         w = o.props?.width
+      const window = o.kind === 'arch.window'
+      if (window && (!point(o) || !dimension(w) || !number(angle) || angle % 90)) continue
       if (!point(o) || !dimension(w) || !number(angle) || angle % 90) fail('门洞的宽度或角度无效')
       if ((angle % 180 === 0) !== horizontal || Math.abs(o[cross] - mid) > 1) continue
       const other = o[axis] + ([180, 270].includes(((angle % 360) + 360) % 360) ? -w : w)
       const u = Math.min(o[axis], other),
         v = Math.max(o[axis], other)
       if (u < start || v > end) continue
+      // Windows are wall surfaces, never openings in the walking grid.
+      if (window) {
+        windows.push(strip(u, v))
+        continue
+      }
       if (used.has(o.id)) fail('门洞与多段墙重合')
       used.add(o.id)
       cuts.push([u, v])
@@ -105,7 +113,7 @@ export function readFloor(doc) {
     if (cursor < end) walls.push(strip(cursor, end))
     return { start, end, mid, horizontal }
   })
-  if (used.size !== openings.length) fail('无法将所有门洞匹配到完整墙段')
+  if (used.size !== openings.filter(n => n.kind === 'arch.door').length) fail('无法将所有门洞匹配到完整墙段')
   // Require a continuous rectangular perimeter to prevent routing outdoors.
   for (const [horizontal, mid] of [
     [true, top],
@@ -163,6 +171,7 @@ export function readFloor(doc) {
     name: String(doc.name || '导入户型').slice(0, 48),
     walls,
     doors,
+    windows,
     rooms,
     width,
     height,

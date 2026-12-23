@@ -1,3 +1,4 @@
+import { assess, compareChoices } from './decision.js'
 import { focusGain } from './guidance.js'
 import { externalGrid, analyzePath, moveInPlan } from './external.js'
 import { rect, envelope, overlap } from './geometry.js'
@@ -281,7 +282,10 @@ export function optimizeFloor(plan, settings, limits = {}, report = () => {}, ra
       return
     const moves = [...(parent?.moves || []), { id: item.id, name: item.name, dx, dy }]
     const row = { plan: next, moves, stats, gain }
-    if (!ranking || ranking.accept(row, nextGrid)) best.push(row)
+    if (!ranking || ranking.accept(row, nextGrid)) {
+      row.metrics = assess(row,plan)
+      best.push(row)
+    }
   }
   for (const step of new Set([max, Math.round(max / 2), Math.round(max / 4)])) {
     for (const { item } of options.slice(0, 4)) {
@@ -297,7 +301,7 @@ export function optimizeFloor(plan, settings, limits = {}, report = () => {}, ra
     if (tested >= budget - 6) break
   }
   const rank = (a, b) =>
-    ranking?.compare(a, b) ||
+    compareChoices(a, b, limits.prefs) ||
     b.gain - a.gain ||
     a.moves.length - b.moves.length ||
     Math.abs(a.moves[0].dx + a.moves[0].dy) - Math.abs(b.moves[0].dx + b.moves[0].dy)

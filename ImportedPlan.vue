@@ -1,4 +1,8 @@
 <script setup>
+import DecisionPanel from './DecisionPanel.vue'
+import PreferenceTags from './PreferenceTags.vue'
+import { learn, labels, preferences } from './preferences'
+import { ordered } from './decision'
 import SimulationPanel from './SimulationPanel.vue'
 import DayResult from './DayResult.vue'
 import FamilyDay from './FamilyDay.vue'
@@ -32,6 +36,12 @@ const baseline = computed(() => guidance.value && simulateFloor(original.value, 
 }))
 const original = shallowRef(state.plan || toRaw(props.source.plan))
 const emit = defineEmits(['changed'])
+const prefs = shallowRef(preferences(state.prefs))
+function updatePrefs(next) {
+  state.prefs = prefs.value = next
+  if (trial.value) index.value = recommendedIndex.value
+  emit('changed')
+}
 watch(
   original,
   (plan) => {
@@ -109,6 +119,10 @@ function submitOnEnter(event) {
 }
 const trial = shallowRef(state.trial || null)
 const index = ref(state.index || 0)
+const recommendedIndex = computed(() => {
+  const rows = trial.value?.alternatives
+  return rows ? rows.indexOf(ordered(rows, prefs.value)[0]) : 0
+})
 const candidate = computed(() => trial.value?.alternatives[index.value])
 const plan = computed(() => candidate.value?.plan || original.value)
 const movedIds = computed(() => candidate.value?.changed || [])
@@ -290,6 +304,13 @@ onUnmounted(() => {
 function show(run) {
   stop()
   if (!run.alternatives.length) {
+    if (guidance.value && run.original && !run.day?.rejected && run.tested) {
+      const { passed, total, warnings } = run.original
+      note.value = '原图在 ' + settings.value.width / 10 + ' cm 下有 ' + passed + '/' + total +
+        ' 条路线可达，' + warnings + ' 处使用受限。复测 ' + run.tested +
+        ' 套，未找到兼顾通行限制且能改善重点路线的摆法，建议保留原图。'
+      return
+    }
     if (guidance.value || run.blocked) {
       note.value = run.blocked || '已复测 ' + run.tested + ' 套，未找到能改善重点路线的摆法，已保留原图。'
       return
@@ -303,6 +324,7 @@ function show(run) {
   }
   if (!run.items) simulating.value = true
   retryText.value = ''
+  run.alternatives.forEach((row,i) => { row.order = i })
   trial.value = run
   index.value = 0
 }
@@ -332,7 +354,7 @@ function optimize(limits = {}, info = null, request = '', local = false) {
     }
   }
   job.postMessage({
-    plan: original.value, routine: routine.value, custom: !!props.source.custom,
+    plan: original.value, routine: routine.value, custom: !!props.source.custom, prefs: prefs.value,
     settings: JSON.parse(JSON.stringify(settings.value)), limits, request, local,
   })
 }
@@ -350,10 +372,13 @@ async function ask() {
   const { rooms, furniture } = original.value
   const basic = blank.value && basicHomeItems(original.value, text)
   function fallback() {
+    updatePrefs(learn(prefs.value,text))
     optimize({ action: 'furnish', items: basic }, null, text, true)
   }
   try {
+    const nextPrefs = learn(prefs.value,text)
     const context = {
+      preferences: labels(nextPrefs).map(([,label])=>label),
       scene: settings.value.scene,
       width: settings.value.width,
       canFurnish: !!props.source.custom,
@@ -390,6 +415,7 @@ async function ask() {
       return
     }
     const intent = validateIntent(data.intent, original.value)
+    if (['optimize','furnish'].includes(intent.action)) updatePrefs(learn({...prefs.value,...data.prefs},text))
     const next = { ...settings.value }
     for (const k of ['scene', 'view', 'width', 'people', 'speed', 'interval'])
       if (intent[k] != null) next[k] = intent[k]
@@ -473,6 +499,7 @@ defineExpose({
       >
         <rect :width="plan.width" :height="plan.height" fill="#fbf7ef" />
         <polygon v-for="wall in plan.walls" :points="wall.join(' ')" fill="#364155" />
+        <polygon v-for="win in plan.windows" :points="win.join(' ')" fill="#dbeaf4" stroke="#526579" stroke-width="18" />
         <polygon v-for="d in plan.doors" :points="d.parts.join(' ')" fill="#b3e5db" />
         <g
           v-for="{ f, symbol } in symbols"
@@ -583,25 +610,32 @@ defineExpose({
       />
     </aside>
     <div v-else-if="!family" class="controls">
-      <button v-if="simulating && !busy" class="day-entry" @click="mode='';family=true">家庭的一天 <span>24 小时模拟 →</span></button>
-      <h3>布局助手</h3>
+      <button v-if="simulating && !busy && !trial" class="day-entry" @click="mode='';family=true">家庭的一天 <span>24 小时模拟 →</span></button>
+      <h3 v-if="!trial">布局助手</h3>
+      <PreferenceTags v-if="!trial" :prefs="prefs" :disabled="busy" @change="updatePrefs"/>
       <p role="alert" v-if="error">{{ error }}</p>
       <p role="status" v-if="note">{{ note }}</p>
       <Guidance v-if="guidance && !busy" :info="guidance" :before="baseline" :after="candidate && result" />
       <DayResult v-if="trial" :run="trial" :row="candidate" />
       <div v-if="trial" class="candidates">
-        <strong>{{ trial.regroup ? (trial.automatic ? '通行优化预览' : '整屋重排预览') : '试摆预览' }}</strong>
-        <p v-if="trial.regroup">保留全部家具 · 复测 {{ trial.tested }} 套摆法</p>
-        <p v-else>已复测 {{ trial.tested }} 套 · {{ trial.items ? '按房间成组试摆' : '仅调整通行' }}</p>
-        <div class="choices">
-          <button :aria-pressed="index === -1" @click="index = -1">原图</button>
-          <button v-for="(row, i) in trial.alternatives" :aria-pressed="index === i" @click="index = i">
-            {{ i ? '备选 ' + i : '推荐' }}
-          </button>
-        </div>
+        <template v-if="trial.alternatives[0].metrics">
+          <DecisionPanel :rows="trial.alternatives" :current="index" :prefs="prefs"
+            @pick="index=$event" @change="updatePrefs" />
+          <div class="trial-info">
+            <span>{{trial.regroup?'现有家具重排':trial.items?'家具试摆':'通行优化'}} · 已复测 {{trial.tested}} 套</span>
+            <button :aria-pressed="index===-1" @click="index = index === -1 ? recommendedIndex : -1">{{index===-1?'返回推荐':'查看原图'}}</button>
+          </div>
+        </template>
+        <template v-else>
+          <strong>移动预览</strong>
+          <div class="choices">
+            <button :aria-pressed="index === -1" @click="index = -1">原图</button>
+            <button :aria-pressed="index === 0" @click="index = 0">移动后</button>
+          </div>
+        </template>
         <template v-if="candidate">
           <template v-if="trial.items">
-            <p v-if="trial.tradeoff" role="alert">{{ trial.tradeoff }}</p>
+            <p v-if="trial.tradeoff">{{ trial.tradeoff }}</p>
             <p v-if="candidate.tightSeats" role="alert">
               {{ candidate.tightSeats }} 把椅背到墙不足 30 cm，拉椅空间有限。
             </p>
@@ -611,10 +645,9 @@ defineExpose({
             </template>
             <template v-else>
               <p><strong>{{ candidate.summary }}</strong></p>
-              <p>新增 {{ trial.items.length }} 件家具 · 已复测 {{ trial.scenes.length }} 个场景</p>
             </template>
             <details>
-              <summary>{{ trial.regroup ? '参与重排的家具' : '家具清单' }}</summary>
+              <summary>{{ trial.regroup ? '参与重排的家具' : '家具清单' }} · {{trial.items.length}} 件</summary>
               <p v-for="item in trial.items">
                 {{ plan.rooms[item.room].name }} · {{ item.name }} {{ item.width }} × {{ item.depth }} mm
               </p>
@@ -661,7 +694,7 @@ defineExpose({
           <button title="发送给 DeepSeek" :disabled="!query.trim()"><Send /></button>
         </form>
         <p v-if="routine">下次优化将按已确认的全天作息排序。</p>
-        <p>发送时将需求、房间与家具摘要及相关路线数据交给 DeepSeek。</p>
+        <p>发送时将需求、本图偏好、户型摘要与相关路线交给 DeepSeek。</p>
         <button v-if="blank" class="primary full" @click="localDesign">试摆基础家具</button>
         <div v-else class="choices">
           <button class="primary" @click="optimize()" :title="source.custom ? '优先调整挡路的家具，必要时成组重排' : '局部平移家具'">
@@ -705,14 +738,14 @@ defineExpose({
           @rotate="angle = (angle + 90) % 360"
         />
       </template>
-      <p>
+      <p v-if="!trial">
         {{ plan.width / 1000 }} × {{ plan.height / 1000 }} m · {{ plan.rooms.length }} 个房间标注 ·
         {{ plan.doors.length }} 个门洞
       </p>
       <p v-if="plan.approx.length || plan.ignored.length">
         估算外框 {{ plan.approx.length }} 件，未识别 {{ plan.ignored.length }} 件，请核对障碍物。
       </p>
-      <p>
+      <p v-if="!trial">
         <span v-if="simulating">按门洞全开、25 mm 网格估算。</span>刷新可恢复图纸，关闭前请保存到本机或导出。
       </p>
     </div>
@@ -891,11 +924,20 @@ form textarea {
 form button {
   color: var(--accent);
 }
-.candidates {
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 10px;
+.trial-info {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  margin-top: 12px;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  color:var(--muted);
+  font-size:12px;
 }
+.trial-info button { color:var(--accent) }
+.candidates details { font-size:12px; color:var(--muted) }
+.candidates > .choices:last-child { margin-top:16px }
+.candidates > .choices:last-child button { padding:10px }
 [role='alert'] {
   color: #ae4629;
 }

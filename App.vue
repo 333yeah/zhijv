@@ -1,5 +1,8 @@
 <script setup>
 import { recommendation as describeRun } from './optimizationReport.js'
+import PreferenceTags from './PreferenceTags.vue'
+import { preferences, learn } from './preferences'
+import { ordered } from './decision'
 import FamilyDay from './FamilyDay.vue'
 import Guidance from './Guidance.vue'
 const routine = shallowRef(null)
@@ -66,13 +69,13 @@ function persist() {
   } catch { storageWarning.value = '草稿写入失败，请导出图纸。' }
 }
 watch([current, floors, sampleOpen],persist)
-function openFloor(source,title) {
+function openFloor(source,title,prefs) {
   library.value = false
   newProject.value.close()
   const name=title || source.plan.name
   let label=name, n=1
   while(projectOptions.value.some(o=>o.label===label))label=name+' · '+(++n)
-  floors.value = [...floors.value, newTab(source,label)]
+  floors.value = [...floors.value, newTab(source,label,prefs)]
   current.value = floors.value.length
   floorSimulation.value = false
 }
@@ -105,6 +108,20 @@ if (start === 'empty' || start === 'sample') {
   history.replaceState(null, '', location.pathname)
 }
 const session = (sessionStorage.zhijv ||= crypto.randomUUID())
+const prefs = shallowRef({})
+try { prefs.value = preferences(JSON.parse(sessionStorage.getItem('zhijv.sample.prefs'))) } catch {}
+watch(prefs, (value) => {
+  try { sessionStorage.setItem('zhijv.sample.prefs',JSON.stringify(value)) }
+  catch { storageWarning.value = '本图偏好未能保存。' }
+})
+function updatePrefs(next) {
+  prefs.value = next
+  const run = preview.value?.optimization
+  if (!run?.alternatives[0]?.metrics) return
+  const rows = run.alternatives.map((r,i)=>({...r,order:r.order ?? i})).sort((a,b)=>a.order-b.order)
+  const alternatives = ordered(rows,next).map((r,i)=>({...r,name:i?'备选 '+i:'推荐方案'}))
+  setPreview({...preview.value, items:alternatives[0].items, optimization:{...run,alternatives}})
+}
 const layout = ref({ items: [], history: [] }),
   selected = ref(''),
   changed = ref([]),
@@ -177,6 +194,7 @@ function backup() {
       JSON.stringify({
         id: 'auto',
         name: '最近自动备份',
+        prefs:prefs.value,
         items: layout.value.items,
         settings: settings.value,
       }),
@@ -245,9 +263,10 @@ function discard() {
   setPreview(null)
   library.value = false
 }
-async function apply(items, savedSettings) {
+async function apply(items, savedSettings, savedPrefs) {
   const ok = await action('apply', { items: items.filter((i) => !i.fixed) }, savedSettings)
   if (ok) {
+    if (savedPrefs !== undefined) prefs.value = preferences(savedPrefs)
     library.value = false
     openSample()
     showSimulation(true)
@@ -344,7 +363,7 @@ async function action(path, data = {}, savedSettings) {
         oldSettings = settings.value
       layout.value = withReports(await r.json())
       sessionStorage.zhijvDrawing = JSON.stringify(layout.value.items.filter((i) => !i.fixed))
-      if (path === 'reset') configure(options())
+      if (path === 'reset') { configure(options()); prefs.value = {} }
       if (savedSettings) configure(savedSettings)
       if (path !== 'state' && before.length) {
         const label = { edit: '手动编辑', apply: '应用方案', reset: '重置户型', undo: '撤销修改' }[path]
@@ -431,12 +450,21 @@ async function send(text, fromComposer = false) {
   changed.value = []
   scroll()
   try {
+    const rows = preview.value?.optimization?.alternatives
+    const nextPrefs = learn(prefs.value,text,rows)
+    if (rows?.[0]?.metrics && nextPrefs.reference !== prefs.value.reference &&
+        !/移动|调整|增加|删除|添加|旋转|模拟|优化|重新|测量|分析|应用/.test(text)) {
+      updatePrefs(nextPrefs)
+      pending.value = ''
+      openLibrary()
+      return
+    }
     const r = await request(
       'chat',
       {
         text,
         selected: selected.value,
-        simulation: { ...settings.value, dayRank: !!schedule },
+        simulation: { ...settings.value, dayRank: !!schedule, prefs:nextPrefs },
         requestId: job.id,
       },
       signal,
@@ -477,6 +505,7 @@ async function send(text, fromComposer = false) {
           } else if (output) showSimulation(false)
           analysis.value = output?.mode === 'simulation' ? null : output || null
           layout.value = withReports(event)
+          if (proposal && steps.value.some(s=>s.tool==='optimize_layout')) prefs.value = nextPrefs
           if (proposal) setPreview(trial || null)
           if (trial) {
             openLibrary()
@@ -663,7 +692,7 @@ onMounted(() => action('state'))
               </p>
               <details class="proposal-details">
                 <summary>查看完整分析</summary>
-                <div>{{ m.content }}</div>
+                <div>{{ describeRun(preview.optimization) }}</div>
               </details>
             </template>
             <div v-else :class="m.role">
@@ -716,6 +745,7 @@ onMounted(() => action('state'))
             · {{ scenarios[preview.settings.scene].name }} {{ preview.settings.width / 10 }} cm
             <ArrowUpRight />
           </button>
+          <PreferenceTags :prefs="prefs" :disabled="busy" @change="updatePrefs"/>
           <div class="field">
             <button class="target" v-if="target" @click="selected = ''">
               <Box />{{ objects[target.key][0] }}{{ target.fixed ? ' · 固定' : '' }}<X />
@@ -780,6 +810,8 @@ onMounted(() => action('state'))
     :floorDoc="saveMode && floor ? snapshot(floor) : null"
     :floorName="floor?.label"
     :sampleActive="current===0"
+    :prefs="saveMode && floor ? floor.state.prefs : prefs"
+    @preferences="updatePrefs"
     @sample="openSample"
     @open="openFloor"
     @saved="savedPlan"

@@ -11,6 +11,8 @@ import {
   associations,
 } from './floorSimulation.js'
 import { validateIntent } from './floorIntent.js'
+import { roomBounds, assess, compareChoices, windowGap } from './decision.js'
+export { roomBounds } from './decision.js'
 
 export function standardItems(plan) {
   const items = []
@@ -30,27 +32,6 @@ export function standardItems(plan) {
     }
   })
   return items
-}
-
-// Stop at door thresholds as well as solid walls so a room cannot spill
-// into the adjacent room even when the label lines up with a doorway.
-export function roomBounds(plan, { x, y }) {
-  let l = 0,
-    t = 0,
-    r = plan.width,
-    b = plan.height
-  for (const poly of [...plan.walls, ...plan.doors.map((d) => d.parts)]) {
-    const [a, c, u, v] = envelope([poly])
-    if (y >= c && y <= v) {
-      if (u <= x) l = Math.max(l, u)
-      if (a >= x) r = Math.min(r, a)
-    }
-    if (x >= a && x <= u) {
-      if (v <= y) t = Math.max(t, v)
-      if (c >= y) b = Math.min(b, c)
-    }
-  }
-  return [Math.ceil(l), Math.ceil(t), Math.floor(r), Math.floor(b)]
 }
 
 // Lay out each group in local coordinates facing down, then rotate the entire
@@ -274,15 +255,18 @@ function describe(chosen, plan) {
 
 class NoPlacement extends Error {}
 
+const familyOfThree = /一家[三3]口|[三3]个?人住|[三3]口之家/
 const wholeHome = /全屋|全房|整套|整个家|整屋|所有房间/
 const bed = /^(?!.*沙发).*床(?!头|边)|\bbed\b/i
 
 // Only substitute a local inventory when every part of the brief is understood.
 // Sizes, named rooms, extra items, negations and other constraints stay with the model.
 export function basicHomeItems(plan, request) {
-  if (plan.furniture.length || !wholeHome.test(request)) return
+  const family = familyOfThree.test(request)
+  if (plan.furniture.length || (!wholeHome.test(request) && !family)) return
   const rest = request
     .replace(/[，。,.！!、\s]/g, '')
+    .replace(/一家[三3]口人?|[三3]个?人住|[三3]口之家/g, '')
     .replace(/(?:一|两|二|[12])个?人(?:居住|住)?|情侣|夫妻|两口之家/g, '')
     .replace(/全屋|整屋|整个家|整套|全房|所有房间|布置|设计|摆放|安排|布局|规划|家具|一下|帮我|请/g, '')
     .replace(/(?:需要|想要|希望有|要有|要|带|有|放)?(?:一张)?(?:双人|大)?床/, '')
@@ -290,6 +274,11 @@ export function basicHomeItems(plan, request) {
   const items = standardItems(plan)
   const main = items.find((i) => bed.test(i.name) && i.width >= 1500)
   if (!main || !items.some((i) => i.name === '沙发') || items.length > 12) return
+  if (
+    family &&
+    (items.filter((i) => bed.test(i.name)).length < 2 || items.filter((i) => /餐椅/.test(i.name)).length < 3)
+  )
+    return
   main.name = '双人床'
   return items
 }
@@ -298,15 +287,18 @@ export function basicHomeItems(plan, request) {
 // item list, a named accessory, an explicit wall, or an existing furnishing.
 function* inventories(plan, items, request) {
   const basic = basicHomeItems(plan, request)
+  const family = basic && familyOfThree.test(request)
   const complete =
     !basic ||
     (items.some((i) => bed.test(i.name) && i.width >= 1500 && i.depth >= 1900) &&
       items.some((i) => /衣柜|衣橱|wardrobe/i.test(i.name)) &&
       items.some((i) => /沙发|sofa/i.test(i.name)) &&
       items.some((i) => /餐桌|饭桌|dining table/i.test(i.name)) &&
-      items.filter((i) => /餐椅|dining chair/i.test(i.name)).length >= 2)
+      items.filter((i) => /餐椅|dining chair/i.test(i.name)).length >= (family ? 3 : 2) &&
+      (!family || items.filter((i) => bed.test(i.name)).length >= 2))
   if (complete) yield { items }
-  if (!wholeHome.test(request) || /不得省|不能少|必须全部|全部保留|一件不|一件也不/.test(request)) return
+  if ((!wholeHome.test(request) && !basic) || /不得省|不能少|必须全部|全部保留|一件不|一件也不/.test(request))
+    return
   if (complete) {
     const optional = [
       [/电视|影音|观影|TV/i, /^(?:电视柜|电视机柜|TV stand)$/i],
@@ -325,11 +317,15 @@ function* inventories(plan, items, request) {
       yield { items: next, tradeoff: '为留出活动空间，暂未摆放 AI 选配的' + names + '。' }
     }
   }
+  if (family && !complete) {
+    yield { items: basic, fallback: true, tradeoff: '已用本地组合补齐三人所需的床位和餐椅。' }
+    return
+  }
   if (basic && JSON.stringify(basic) !== JSON.stringify(items))
     yield { items: basic, fallback: true, tradeoff: '已改用基础家具组合，保留双人床、衣柜、沙发和餐桌椅。' }
 }
 
-export function furnish(plan, settings, intent, report = () => {}, ranking, request = '') {
+export function furnish(plan, settings, intent, report = () => {}, ranking, request = '', prefs = {}) {
   const { items } = validateIntent(intent, plan)
   let tested = 0,
     failure,
@@ -345,6 +341,7 @@ export function furnish(plan, settings, intent, report = () => {}, ranking, requ
         proposal.items,
         () => report(++tested, proposal.tradeoff),
         ranking,
+        prefs,
       )
       if (!run.alternatives.length) {
         rejected = run
@@ -356,10 +353,10 @@ export function furnish(plan, settings, intent, report = () => {}, ranking, requ
       // Keep the fuller set on ties, and never trade worse daily results for fewer warnings.
       if (
         !previous ||
-        (ranking?.compare(candidate, previous) || candidate.stats.warnings - previous.stats.warnings) < 0
+        (compareChoices(candidate, previous, prefs) || candidate.stats.warnings - previous.stats.warnings) < 0
       )
         best = run
-      if (!best.alternatives[0].stats.warnings) break
+      if (!best.alternatives[0].stats.warnings && prefs.mode !== 'effort') break
     } catch (error) {
       if (!(error instanceof NoPlacement)) throw error
       failure = error
@@ -406,7 +403,7 @@ function arrange(plan, chosen, source) {
   return { next, changed, same }
 }
 
-function searchGroups(plan, settings, items, report, ranking, source, accept) {
+function searchGroups(plan, settings, items, report, ranking, prefs = {}, source, accept) {
   const trips = floorTrips(plan, settings.from, settings.to)
   if (!trips.sets[settings.scene]?.length) throw Error('请先选择有可用路线的场景，或指定两个通行点。')
   const scenes = [...new Set([settings.scene, 'daily', 'night', 'party'])].filter((k) => trips.sets[k].length)
@@ -426,6 +423,16 @@ function searchGroups(plan, settings, items, report, ranking, source, accept) {
     .map((group) => {
       const options = slots(plan, group, anchors)
       for (const o of options) {
+        if (bed.test(o.name)) {
+          const gap = windowGap([o.polygons[0]], plan.windows)
+          if (gap != null) {
+            o.nearWindow = Math.max(0, 800 - gap)
+            if (prefs.window) o.cost += prefs.window === 'far' ? o.nearWindow * 2 : gap
+          }
+        }
+        const preferred = prefs.reference?.filter(([name]) => name === o.name)
+        if (preferred?.length)
+          o.cost += Math.min(...preferred.map(([, x, y]) => Math.hypot(x - o.x, y - o.y))) / 4
         o.cost += o.polygons.reduce((sum, poly) => {
           const [x, y, u, v] = envelope([poly])
           return (
@@ -460,7 +467,13 @@ function searchGroups(plan, settings, items, report, ranking, source, accept) {
           round > 1 && /沙发|餐桌|书桌|sofa|desk|dining/i.test(o.name)
             ? results.filter((r) => Math.hypot(r.chosen[i].x - o.x, r.chosen[i].y - o.y) < 950).length
             : 0
-        scores.set(o, o.cost + (o.failed || 0) + (round && o.wall !== preference ? 800 : 0) + repeat * 450)
+        // Reserve search rounds for an option away from the window, so
+        // feedback can change the ranking without another expensive simulation.
+        const away = !prefs.window && round % 4 === 2 ? (o.nearWindow || 0) * 2 : 0
+        scores.set(
+          o,
+          away + o.cost + (o.failed || 0) + (round && o.wall !== preference ? 800 : 0) + repeat * 450,
+        )
       }
       const rank = (o) => scores.get(o)
       return options.slice().sort((a, b) => rank(a) - rank(b) || (round % 3 ? a.x - b.x : b.y - a.y))
@@ -511,7 +524,8 @@ function searchGroups(plan, settings, items, report, ranking, source, accept) {
       continue
     }
     const stats = floorStats(measured[0])
-    if (accept && !accept(measured, stats)) continue
+    const metrics = assess({ plan: next, stats }, source || plan)
+    if (accept && !accept(measured, stats, metrics)) continue
     const cost =
       measured.reduce(
         (n, s, i) => n + (i === 0 ? 2 : 1) * (s.quality.warnings * 50 - s.quality.score + s.meters / 10),
@@ -528,7 +542,10 @@ function searchGroups(plan, settings, items, report, ranking, source, accept) {
       tightSeats: chosen.reduce((n, o) => n + o.tightSeats, 0),
       summary: describe(chosen, plan),
     }
-    if (!ranking || ranking.accept(row, measured[0].grid)) results.push(row)
+    if (!ranking || ranking.accept(row, measured[0].grid)) {
+      row.metrics = metrics
+      results.push(row)
+    }
   }
   if (!results.length && (accept || ranking?.summary.rejected))
     return { original, tested, items, scenes, alternatives: [] }
@@ -537,7 +554,8 @@ function searchGroups(plan, settings, items, report, ranking, source, accept) {
     const reason = tested ? '试摆后有原本能走通的路线受阻' : '家具之间或与门洞发生冲突'
     throw new NoPlacement(reason + '，未找到保留全部指定家具的摆法。原图未改动。')
   }
-  const unique = [results.sort((a, b) => ranking?.compare(a, b) || a.cost - b.cost)[0]]
+  const compare = (a, b) => compareChoices(a, b, prefs) || a.cost - b.cost
+  const unique = [results.sort(compare)[0]]
   // Prefer a different use of the living area over another small tweak to a bedroom.
   function separation(a, b) {
     return a.chosen.reduce((value, o, i) => {
@@ -555,11 +573,27 @@ function searchGroups(plan, settings, items, report, ranking, source, accept) {
     )
     if (!eligible.length) break
     const diversity = (row) => Math.min(...unique.map((other) => separation(row, other)))
+    // Keep a genuinely different use of the living room. Prefer a candidate
+    // that wins on a second objective over a cosmetic variation of the winner.
+    const benefit = ({ metrics: m, stats }) =>
+      Math.max(0, m.square - Math.max(...unique.map((r) => r.metrics.square))) +
+      Math.max(0, Math.min(800, m.window) - Math.max(...unique.map((r) => r.metrics.window))) / 1000 +
+      Math.max(0, Math.min(...unique.map((r) => r.stats.meters)) - stats.meters) / 10 +
+      Math.max(0, Math.min(...unique.map((r) => r.metrics.moved)) - m.moved) / 2
     unique.push(
-      eligible.sort((a, b) => ranking?.compare(a, b) || diversity(b) - diversity(a) || a.cost - b.cost)[0],
+      eligible.sort(
+        (a, b) =>
+          ranking?.compare(a, b) || benefit(b) - benefit(a) || diversity(b) - diversity(a) || compare(a, b),
+      )[0],
     )
   }
-  return { original, tested, items, scenes, alternatives: unique.map(({ chosen, ...row }) => row) }
+  return {
+    original,
+    tested,
+    items,
+    scenes,
+    alternatives: unique.sort(compare).map(({ chosen, ...row }) => row),
+  }
 }
 
 // Reconstruct dimensions in local coordinates for old rectangular drawings.
@@ -594,13 +628,13 @@ function withoutItems(plan, items) {
   return { ...plan, furniture: plan.furniture.filter((f) => !ids.has(f.id)) }
 }
 
-export function regroup(plan, settings, limits, report = () => {}, ranking) {
+export function regroup(plan, settings, limits = {}, report = () => {}, ranking) {
   const items = movableItems(plan)
   if (!items.length || items.length > 24) throw Error('请确认房间标注，重排支持 1–24 件活动家具。')
   const empty = withoutItems(plan, items)
   let run
   try {
-    run = searchGroups(empty, settings, items, report, ranking, plan)
+    run = searchGroups(empty, settings, items, report, ranking, limits.prefs, plan)
   } catch (e) {
     if (!(e instanceof NoPlacement)) throw e
     const tv = items.find((o) => /电视柜|电视机柜|tv stand/i.test(o.name))
@@ -608,7 +642,7 @@ export function regroup(plan, settings, limits, report = () => {}, ranking) {
     if (!tv || !bed || bed.room === tv.room) throw e
     tv.room = bed.room
     tv.bedroomTV = true
-    run = searchGroups(empty, settings, items, report, ranking, plan)
+    run = searchGroups(empty, settings, items, report, ranking, limits.prefs, plan)
     run.tradeoff =
       '客餐厅未找到可通行的整套摆法。此预览将' +
       tv.name +
@@ -662,18 +696,23 @@ export function optimizeLayout(plan, settings, limits = {}, report = () => {}, r
   const base = simulateFloor(plan, settings, grid)
   if (!base.routes.length) return local()
   const original = floorStats(base)
+  const preferSpace = limits.focus == null && (limits.prefs?.window || limits.prefs?.mode === 'space')
+  const current = { plan, stats: original }
+  if (preferSpace) current.metrics = assess(current, plan)
   const { affected, detached } = affectedGroups(plan, items, base)
   const checks = new Map([[settings.scene, base]])
-  function better(measured, stats) {
+  function better(measured, stats, metrics) {
     if (stats.score < original.score || stats.warnings > original.warnings) return false
     if (limits.focus != null && !focusGain(base, measured[0], limits.focus)) return false
+    const preferenceGain = preferSpace && compareChoices({ stats, metrics }, current, limits.prefs) < 0
     if (
       !detached &&
       stats.all <= original.all &&
       stats.warnings >= original.warnings &&
       stats.score <= original.score &&
       stats.meters >= original.meters &&
-      limits.focus == null
+      limits.focus == null &&
+      !preferenceGain
     )
       return false
     return measured.every((after) => {
@@ -692,6 +731,7 @@ export function optimizeLayout(plan, settings, limits = {}, report = () => {}, r
         target,
         () => report(++tested),
         ranking,
+        limits.prefs,
         plan,
         better,
       )
@@ -702,6 +742,10 @@ export function optimizeLayout(plan, settings, limits = {}, report = () => {}, r
   }
   const repair = tryGroup(affected)
   if (repair) return repair
+  if (preferSpace && items.length !== affected.length) {
+    const preferred = tryGroup(items)
+    if (preferred) return preferred
+  }
   const linked = new Set(associations(plan).flat())
   const canSlide = plan.furniture.some((f) => !f.fixed && !linked.has(f))
   const small = canSlide
@@ -709,6 +753,7 @@ export function optimizeLayout(plan, settings, limits = {}, report = () => {}, r
     : { original, alternatives: [] }
   if (small.alternatives.length) return { ...small, tested }
   if (
+    !preferSpace &&
     items.length !== affected.length &&
     (detached || original.warnings || base.profiles.some((p) => p.passed < p.routes.length))
   ) {

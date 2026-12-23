@@ -33,7 +33,7 @@ ${JSON.stringify(examplePlan, null, 2)}
 规则：
 1. format、version、unit 保持不变。全部长度和坐标用整数毫米。以外墙中心线矩形的左上角为 (0,0)，x 向右、y 向下，保持原图朝向。width、height 为外框宽高，各 1000–24000，面积不超过 490 平方米。thickness 为统一墙厚 1–1000，无法判断时用 150。
 2. 外墙自动生成。walls 仅列内墙，每项 [x1,y1,x2,y2]，沿中心线连续绘制，门洞处不要断开。只允许水平或竖直墙，最多 96 段，不重复、不重叠，交接点精确对齐。
-3. doors 为门洞及开放通道，每项 [x1,y1,x2,y2]，两个端点必须在同一段墙中心线上，含入户门。水平门的 y 与墙一致，竖直门的 x 与墙一致。最多 60 个，不重叠。窗户不作为门洞。
+3. doors 为门洞及开放通道，每项 [x1,y1,x2,y2]，两个端点必须在同一段墙中心线上，含入户门。水平门的 y 与墙一致，竖直门的 x 与墙一致。最多 60 个，不重叠。窗户不作为门洞。可选 windows 为窗户线段数组，坐标格式与 doors 相同，须位于墙中心线上，不能和门或其他窗重叠。看不清窗位就省略 windows，不要猜测。
 4. rooms 为房间标注，每项 ["名称",x,y]，取房间内可站立的空地，避开墙和家具，最多 60 个。前两个点用作默认通行测试。
 5. furniture 为清晰可辨的家具和设施，每项 ["名称",左上角x,左上角y,水平宽度,竖直深度,是否固定]，用轴对齐外框，最后一项是布尔值 true 或 false。最多 80 件，不越界、不压墙、不重叠。没有家具就用 []。
 6. 所有数组都要保留，无内容用 []。输出前逐项检查坐标、门洞归属、墙体连续性和各房间的相对位置。`
@@ -111,6 +111,28 @@ export function customSource(doc) {
       props: { width: d.hi - d.lo },
     })
   })
+  if (doc.windows !== undefined) {
+    if (!Array.isArray(doc.windows) || doc.windows.length > 60) throw Error('windows 最多 60 段。')
+    const occupied = doors.map((row) => segment(row, '门洞'))
+    doc.windows.forEach((row, i) => {
+      const key = '第 ' + (i + 1) + ' 扇窗'
+      const win = segment(row, key)
+      if (
+        !segments.some((s) => same(s, win) && s.lo <= win.lo && s.hi >= win.hi) ||
+        occupied.some((s) => same(s, win) && s.lo < win.hi && s.hi > win.lo)
+      )
+        throw Error(key + ' 需在墙上，不能与门窗重叠。')
+      occupied.push(win)
+      add('window' + i, {
+        type: 'parametric',
+        kind: 'arch.window',
+        x: Math.min(row[0], row[2]),
+        y: Math.min(row[1], row[3]),
+        rotation: win.horizontal ? 0 : 90,
+        props: { width: win.hi - win.lo },
+      })
+    })
+  }
   rooms.forEach((row, i) => {
     if (
       !Array.isArray(row) ||
@@ -160,6 +182,7 @@ export function customSource(doc) {
     height: h,
     thickness,
     walls,
+    ...(doc.windows ? { windows: doc.windows } : {}),
     doors,
     rooms,
     furniture,

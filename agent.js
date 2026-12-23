@@ -2,6 +2,7 @@ import { goals, goalFor, simpleGoal, routeFacts, kitchenTarget, movableFocus } f
 import { research } from './research.js'
 import { draftDay } from './dayDraft.js'
 import { scheduleTool, dayPrompt } from './daySchedule.js'
+import { preferences, labels } from './preferences.js'
 import { floorTool, floorSystem } from './floorIntent.js'
 import { compareRoutes, walkLabel } from './comparison.js'
 import { constraints, recommendation } from './optimizer.js'
@@ -188,14 +189,23 @@ export async function floorIntent(text, context, signal, ask = deepseek) {
   const calls = response.tool_calls || []
   if (!calls.length) return { notice: response.content || '请补充具体需求。' }
   if (calls.length !== 1 || calls[0].function.name !== 'floor_task') throw Error('模型未返回单个可验证操作')
-  const intent = JSON.parse(calls[0].function.arguments)
+  const {preferences: hints, ...intent} = JSON.parse(calls[0].function.arguments)
+  const prefs = {}
+  if (Array.isArray(hints)) {
+    for (const hint of hints.slice(0,3)) {
+      if (typeof hint?.quote !== 'string' || hint.quote.trim().length < 2 || !text.includes(hint.quote)) continue
+      if (['space','effort','access'].includes(hint.value)) prefs.mode = hint.value
+      if (['far','near'].includes(hint.value) && /窗/.test(hint.quote)) prefs.window = hint.value
+    }
+  }
+  const inferred = Object.keys(prefs).length ? {prefs} : {}
   if (guided && ['optimize','furnish'].includes(intent.action) && intent.fromRoom == null &&
       (!intent.scene || intent.scene === goals[key].scene) && (!intent.width || intent.width === goals[key].width)) {
     intent.scene = goals[key].scene
     intent.width = goals[key].width
-    return { intent, guidance:await research(key, review.routes, ask, signal, undefined, text) }
+    return { intent, ...inferred, guidance:await research(key, review.routes, ask, signal, undefined, text) }
   }
-  return { intent }
+  return { intent, ...inferred }
 }
 
 async function deepseek(messages, readOnly, signal, available = tools) {
@@ -333,6 +343,7 @@ export async function chat(
       text.trim(),
     )
   const dayRank = context?.dayRank === true
+  const prefs = preferences(context?.prefs)
   let current = options(context)
   const config = (args) =>
     options({
@@ -348,7 +359,7 @@ export async function chat(
     const { scene, width } = goals[goal]
     const settings = config({scene, width, view:'routes'})
     emit({ tool:'get_layout', step:'读取户型 · ' + scenarios[scene].name + ' ' + width / 10 + ' cm 预检' })
-    return guidedSearch(list, settings, {maxItems:1, dayRank}, emit, signal, goal, ask, text)
+    return guidedSearch(list, settings, {maxItems:1, dayRank, prefs}, emit, signal, goal, ask, text)
   }
   const simulationPrompt =
     '当用户提出改善通行、自动优化家具布局、优化动线、推荐多套方案等目标且未给具体摆法，先 get_layout 再立即调用 optimize_layout，一次即可，系统自动循环复测。不得自行替用户指定范围或改变模拟参数，未提到参数时传空对象，不要先做单一试摆。保留指定的锁定家具、位移和场景限制。仅问分析或已给出具体移动指令时不调用自主优化。单一试摆时用check_collisions的actions及场景参数，before和after分别是原方案和候选模拟，用不超过150字的纯文本简述评分与可达变化，禁止Markdown表格。gap仅为路线附近局部边界间距，不是两家具整体净距，不能据此判断使用区达标，提醒点击方案对比后才应用。用户问步行、路线、生活模拟、人流热力图、拥堵、通行、空间压力、空间质量评分、开门角度、家具使用空间时，先get_layout，再调用simulate_life，不能用直线测距代替。指定两地点用custom，起夜用night。优先保留面板的重点路线和具体家具端点，用户具体指定某件家具时用 item: 后接真实 id 作为自选路线端点。多人避让时调用 simulate_life 的 crowd，结果为固定路径依次让行的估计。每条路线meters是单次距离，总meters是可达行程按预设次数累计距离。输出简短中文结论，区分热度和真实拥堵、开门冲突与开门后可达性，不要臆测卡点、尺寸或安全性。除非明确要求改图，只做分析。界面会自动切换到所选视图。当前场景参数：' +
@@ -359,6 +370,7 @@ export async function chat(
       content:
         prompt +
         simulationPrompt +
+        '本图当前偏好仅供优化排序，用户明确的指令优先，未列出的旧偏好不再使用。' + labels(prefs).map(([,value])=>value).join('、') +
         (readOnly
           ? '当前为候选方案模式。自主优化用 optimize_layout，具体的增删、移动或旋转用 check_collisions 的 actions 参数生成试摆。禁止直接修改，确认由用户在界面操作。回答纯分析问题时无需强调预检。'
           : ''),
@@ -376,7 +388,7 @@ export async function chat(
       signal?.throwIfAborted()
     } catch (error) {
       signal?.throwIfAborted()
-      if (genericGoal) return search(list, options(context), {dayRank}, emit, signal, true)
+      if (genericGoal) return search(list, options(context), {dayRank,prefs}, emit, signal, true)
       if (report) return { next: list, log: [], reply: report }
       throw error
     }
@@ -427,7 +439,7 @@ export async function chat(
               throw Error('请选择当前场景内的一条重点路线，或先设置自选路线')
             settings = options({ ...settings, priority, maxDetour: args.maxDetour ?? settings.maxDetour })
           }
-          const limits = { ...constraints(list, genericGoal ? {} : args), dayRank }
+          const limits = { ...constraints(list, genericGoal ? {} : args), dayRank, prefs }
           if (goal) {
             const { scene, width } = goals[goal]
             if (!args.scene && args.priorityRoute === undefined) settings = config({scene, width:args.width ?? width})

@@ -1,4 +1,5 @@
 import { customSource, updatedDocument } from './customPlan.js'
+import { preferences } from './preferences.js'
 import { readFloor } from './openplan.js'
 
 export const tabsKey = 'zhijv.tabs.v1'
@@ -11,19 +12,23 @@ export function restoreFloor(doc) {
 export function snapshot(tab) {
   return updatedDocument(tab.source, tab.state.plan || tab.source.plan)
 }
-export function newTab(source, label = source.plan.name) {
-  return { id: crypto.randomUUID(), source, label, state: {} }
+export function newTab(source, label = source.plan.name, prefs) {
+  return { id: crypto.randomUUID(), source, label, state: { prefs: preferences(prefs) } }
 }
 export function readTabs(storage) {
   const raw = storage.getItem(tabsKey)
   if (!raw) return { tabs: [], current: 0, sample: true }
   const { docs, current, sample } = JSON.parse(raw)
-  const tabs = docs.map(({ doc, label }) => newTab(restoreFloor(doc), label))
+  const tabs = docs.map(({ doc, label, prefs }) => newTab(restoreFloor(doc), label, prefs))
   if (!Number.isInteger(current) || current > tabs.length || current < -1) throw Error('无效的方案编号')
   return { tabs, current, sample }
 }
 export function writeTabs(storage, tabs, current, sample) {
-  const docs = tabs.map((tab) => ({ label: tab.label, doc: snapshot(tab) }))
+  const docs = tabs.map((tab) => ({
+    label: tab.label,
+    doc: snapshot(tab),
+    prefs: preferences(tab.state.prefs),
+  }))
   storage.setItem(tabsKey, JSON.stringify({ docs, current, sample }))
 }
 export function savedFloors(storage) {
