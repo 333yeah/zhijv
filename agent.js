@@ -1,3 +1,6 @@
+import { draftDay } from './dayDraft.js'
+import { scheduleTool, dayPrompt } from './daySchedule.js'
+import { floorTool, floorSystem } from './floorIntent.js'
 import { compareRoutes, walkLabel } from './comparison.js'
 import { constraints, recommendation } from './optimizer.js'
 import { runSearch } from './search-worker.js'
@@ -131,7 +134,54 @@ schema('check_collisions').properties = {
 
 const prompt = `你是智居，中文住宅家具布局助手。每轮先用get_layout了解当前真实状态。问距离必须调用measure_distance，不要用box估算，mm是边缘净距，centerMm为中心距。回答测距问题时同时给出净距、水平距离horizontalMm和竖直距离verticalMm，后二者为净距线段在两轴的绝对分量。fixed为true的浴缸、洗手台和马桶只能选中和测距，禁止编辑。墙面用wall或方向。问碰撞、是否挡门、能否移动必须调用check_collisions，门的blocked矩形是开门扇区的外包框，不可仅凭框判断碰撞，假设操作只预检。检查或测量后用简短中文回答，不要声称能保证安全。只调整可编辑家具，墙门窗厨卫固定。坐标单位毫米，向右和向下为正，1厘米=10毫米，角度单位度。box和房间为[左,上,右,下]，x,y是含旋转后家具中心，0°朝下。通道和卫生间不可放置。尽量留出通道，避开门、橱柜和其他家具。沙发前加茶几务必用 {"op":"add","key":"coffee","near":"沙发实际id","side":"front","gap":300}，用户指定间距时用指定值代替300，系统按沙发移动后坐标自动算位置。用户给目标但没给坐标时，自主计算并提交可行方案，不要只给建议。未经要求不增删，不改其他家具。明确指定距离或方向时严格遵守，若无法执行说明原因并询问；自由选位冲突时换位置重试。多件变更一次提交。成功后系统自动结束本轮。对象歧义时优先使用当前选中家具或最近对话，否则询问。仅在不需修改或无法完成时用短句回答，不得虚构操作成功。`
 
-async function deepseek(messages, readOnly, signal) {
+function scheduleRows(msg) {
+  const payloads = (msg?.tool_calls || []).filter(c => c.function?.name === 'schedule_day')
+    .map(c => c.function.arguments)
+  if (typeof msg?.content === 'string') payloads.push(msg.content.trim().replace(/^```(?:json)?|```$/gi, ''))
+  const rows = []
+  for (const payload of payloads) {
+    try {
+      const value = typeof payload === 'string' ? JSON.parse(payload) : payload
+      const people = Array.isArray(value) ? value : value?.people
+      if (Array.isArray(people)) rows.push(...people)
+    } catch {
+      // A malformed call should not erase the other family members.
+    }
+  }
+  return rows
+}
+
+export async function planDay(text, signal, ask = deepseek) {
+  const messages = [{ role: 'system', content: dayPrompt }, { role: 'user', content: text }]
+  const deadline = AbortSignal.timeout(20000)
+  const abort = signal ? AbortSignal.any([signal, deadline]) : deadline
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const msg = await ask(messages, true, abort, [scheduleTool])
+      signal?.throwIfAborted()
+      const draft = draftDay(text, scheduleRows(msg))
+      if (!draft.local) return draft
+      messages.push({role:'user',content:'上次未读到成员。请只用 schedule_day 返回成员、明确的时间和简短活动列表。'})
+    } catch {
+      signal?.throwIfAborted()
+      break
+    }
+  }
+  return draftDay(text)
+}
+
+export async function floorIntent(text, context, signal, ask = deepseek) {
+  const response = await ask([
+    { role: 'system', content: floorSystem },
+    { role: 'user', content: JSON.stringify({ context, request: text }) },
+  ], true, signal, [floorTool])
+  const calls = response.tool_calls || []
+  if (!calls.length) return { notice: response.content || '请补充具体需求。' }
+  if (calls.length !== 1 || calls[0].function.name !== 'floor_task') throw Error('模型未返回单个可验证操作')
+  return { intent: JSON.parse(calls[0].function.arguments) }
+}
+
+async function deepseek(messages, readOnly, signal, available = tools) {
   if (!process.env.DEEPSEEK_API_KEY) throw Error('请在服务端配置 DEEPSEEK_API_KEY')
   const response = await fetch('https://api.deepseek.com/chat/completions', {
     method: 'POST',
@@ -140,9 +190,9 @@ async function deepseek(messages, readOnly, signal) {
     body: JSON.stringify({
       model: process.env.DEEPSEEK_MODEL || 'deepseek-flash',
       messages,
-      tools: readOnly ? tools.filter((t) => t.function.name !== 'edit_layout') : tools,
+      tools: readOnly ? available.filter((t) => t.function.name !== 'edit_layout') : available,
       temperature: 0.1,
-      max_tokens: 1200,
+      max_tokens: available[0] === scheduleTool ? 3500 : 1200,
       thinking: { type: 'disabled' },
     }),
   })

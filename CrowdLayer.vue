@@ -48,6 +48,6 @@ onUnmounted(() => cancelAnimationFrame(frame))
         }}</text>
       </g>
     </g>
-    <text x="360" y="8650" fill="#32355a" font-size="235">{{ (Math.floor(tick) / 10).toFixed(1) }} s</text>
+    <text x="360" :y="(result.floor?.height ?? 9000) - 350" fill="#32355a" font-size="235">{{ (Math.floor(tick) / 10).toFixed(1) }} s</text>
   </g>
 </template>

@@ -1,8 +1,10 @@
 <script setup>
-import { ref, watch } from 'vue'
-import { COLS, ROWS, STEP, buildTraffic, traffic, reachable } from './simulation'
+import { computed, ref, watch } from 'vue'
+import { STEP, buildTraffic, traffic, reachable } from './simulation'
 const props = defineProps(['result', 'progress'])
 const canvas = ref(null)
+const cols = computed(() => props.result.grid.cols)
+const rows = computed(() => props.result.grid.length / cols.value)
 const gradient = [
   [39, 89, 233],
   [12, 190, 238],
@@ -11,12 +13,12 @@ const gradient = [
   [255, 127, 22],
   [215, 24, 62],
 ]
-function color(t) {
+function color(t, visibility = 0) {
   const a = t * (gradient.length - 1),
     i = Math.min(gradient.length - 2, Math.floor(a))
   return [
     ...gradient[i].map((v, k) => v + (gradient[i + 1][k] - v) * (a - i)),
-    Math.min(225, Math.sqrt(t) * 270),
+    Math.min(225, Math.sqrt(t) * 270 + visibility),
   ]
 }
 
@@ -24,7 +26,7 @@ function color(t) {
 const frames = 360
 function renderer(result, animate) {
   const ctx = canvas.value.getContext('2d')
-  const pixels = ctx.createImageData(COLS, ROWS)
+  const pixels = ctx.createImageData(cols.value, rows.value)
   const buckets = Array.from({ length: frames }, () => [])
   const bucket = (t) => buckets[Math.min(frames - 1, Math.floor(t * frames))]
   const { grid, width } = result
@@ -32,7 +34,7 @@ function renderer(result, animate) {
   if (result.view === 'heat') {
     const { field, limit } = traffic(result)
     const paint = (i, value) => {
-      if (value > 0) pixels.data.set(color(Math.min(1, value / limit)), 4 * i)
+      if (value > 0) pixels.data.set(color(Math.min(1, value / limit), result.family ? Math.min(88, value * 88) : 0), 4 * i)
     }
     const running = new Float32Array(grid.length)
     // Interleaving contributions changes floating-point addition order.
@@ -48,7 +50,7 @@ function renderer(result, animate) {
     }
   } else {
     const order = []
-    const open = reachable(grid, width, (i) => order.push(i))
+    const open = reachable(grid, width, (i) => order.push(i), result.startCell)
     const paint = (i) => pixels.data.set(
       open[i] ? [26, 184, 138, 104] : grid[i] < width / 2 ? [242, 156, 44, 147] : [224, 64, 65, 137],
       4 * i,
@@ -77,7 +79,7 @@ watch([canvas, () => props.result, () => props.progress], ([el, result, progress
 }, { flush: 'post' })
 </script>
 <template>
-  <foreignObject :x="-STEP / 2" :y="-STEP / 2" :width="COLS * STEP" :height="ROWS * STEP">
-    <canvas ref="canvas" :width="COLS" :height="ROWS" style="display:block;width:100%;height:100%" />
+  <foreignObject :x="-STEP / 2" :y="-STEP / 2" :width="cols * STEP" :height="rows * STEP">
+    <canvas ref="canvas" :width="cols" :height="rows" style="display:block;width:100%;height:100%" />
   </foreignObject>
 </template>

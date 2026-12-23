@@ -715,14 +715,7 @@ pre {
 .results button {
   padding: 6px;
 }
-.results select {
-  background: #f6f6fb;
-  border: 1px solid var(--line);
-  padding: 6px;
-  border-radius: 7px;
-  color: inherit;
-  font: inherit;
-}
+.results .choice {max-width: 136px}
 @media (max-width: 1350px) {
   .tags b {
     display: none;
@@ -766,10 +759,7 @@ pre {
   .results > .lucide {
     display: none;
   }
-  .results select {
-    max-width: 80px;
-    padding: 4px 2px;
-  }
+  .results .choice {max-width: 136px}
   .results button {
     padding: 4px;
   }
@@ -912,7 +902,7 @@ button:active:not(:disabled) {
   background: #10192847;
 }
 .project-dialog > div,
-.project-dialog a {
+.project-options button {
   display: flex;
   align-items: center;
   gap: 14px;
@@ -924,7 +914,7 @@ button:active:not(:disabled) {
   font-size: 13px;
   margin: 6px 0 16px;
 }
-.project-dialog a {
+.project-options button {
   border: 1px solid var(--line);
   padding: 16px 12px;
   border-radius: 10px;
@@ -933,11 +923,11 @@ button:active:not(:disabled) {
   color: inherit;
   font-weight: 600;
 }
-.project-dialog a:hover {
+.project-options button:hover {
   border-color: var(--accent);
   background: var(--tint);
 }
-.project-dialog a svg:first-child {
+.project-options button svg:first-child {
   width: 24px;
   height: 24px;
 }
@@ -947,7 +937,7 @@ button:active:not(:disabled) {
   color: var(--muted);
   margin-top: 4px;
 }
-.project-dialog a span {
+.project-options button span {
   flex: 1;
 }
 .project-dialog > button {
@@ -966,3 +956,48 @@ button:active:not(:disabled) {
   button.new-project { font-size: 12px; padding: 5px; gap: 2px; }
   .new-project svg, .brand { display: none; }
 }
+.project-dialog.custom {
+  width: min(570px, 96vw);
+  max-height: 92dvh;
+}
+.project-options { margin-top: 18px; }
+.project-options button { width: 100%; text-align: left; height: auto; }
+.project-options button:last-child { margin-bottom: 0; }
+.project-options button svg:last-child { color: var(--muted); }
+@media (max-width: 520px) {
+  .project-dialog.custom { padding: 14px; }
+}
+.saved-toast {
+  position: fixed;
+  z-index: 20;
+  bottom: 28px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 10px 18px;
+  width: max-content;
+  max-width: 92vw;
+  overflow-wrap: anywhere;
+  border-radius: 10px;
+  background: var(--ink);
+  color: white;
+  pointer-events: none;
+}
+
+header.multi .project-switch { width: clamp(100px, 12vw, 180px); }
+header.multi .project-switch .choice-toggle { border-color: transparent; font-weight: 600; }
+@media (max-width: 1050px) {
+  header.multi .brand { display: flex; }
+  header.multi .workspace-tabs { position: static; transform: none; margin-left: auto; }
+}
+@media (max-width: 800px) {
+  header.multi .brand { display: none; }
+}
+@media (max-width: 600px) {
+  header.multi { gap: 4px; padding: 0 6px; }
+  header.multi .project-switch { flex: 1; width: auto; }
+  header.multi .project-switch .choice-toggle { padding: 4px; gap: 2px; font-size: 12px; }
+  header.multi .workspace-tabs button { font-size: 0; gap: 0; padding: 6px; }
+  header.multi .workspace-tabs svg { display: block; }
+  header.multi .actions button { padding-inline: 4px; }
+}
+.empty-workspace { display: flex; flex-direction: column; gap: 10px; align-items: center; justify-content: center; min-height: 75dvh; }

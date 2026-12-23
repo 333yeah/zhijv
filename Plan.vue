@@ -1,4 +1,6 @@
 <script setup>
+import ChoiceMenu from './ChoiceMenu.vue'
+import FamilyLayer from './FamilyLayer.vue'
 import FlowLayer from './FlowLayer.vue'
 import { modes, scenarios, COLS, ROWS, STEP, traffic } from './simulation'
 import { ref, computed, onMounted, watch, toRaw, onUnmounted } from 'vue'
@@ -41,7 +43,7 @@ const props = defineProps([
   'selected',
   'changed',
   'analysis',
-  'simulation',
+  'simulation', 'family', 'frame',
   'picking',
   'focus',
   'motion',
@@ -320,7 +322,7 @@ function drop(e) {
 <template>
   <section class="canvas" :class="{ analyzing: mode, simulating: simulation, picking }">
     <template v-if="simulation">
-      <div class="flow-tabs">
+      <div v-if="!family" class="flow-tabs">
         <button
           v-for="(label, k) in modes"
           :key="k"
@@ -454,9 +456,10 @@ function drop(e) {
             pointer-events="none"
           />
         </g>
-        <FlowLayer v-if="simulation" :key="replayId" :result="simulation" :focus="focus"
+        <FlowLayer v-if="simulation && !family" :key="replayId" :result="simulation" :focus="focus"
           :motion="motion" :progress="progress" />
-        <g v-if="labels" class="room">
+        <FamilyLayer v-if="family" :frame="props.frame"/>
+        <g v-if="labels && !(family && props.frame.dots.length)" class="room">
           <text v-for="[name, x, y] in names" :key="name" :x="x" :y="y" dy=".34em">{{ name }}</text>
         </g>
         <g transform="translate(12700 100)">
@@ -502,7 +505,7 @@ function drop(e) {
     <div v-if="picking" class="flow-key">
       点击家具设为{{ picking === 'from' ? '起点' : '终点' }}<button @click="emit('cancel')">取消</button>
     </div>
-    <div v-else-if="simulation" class="flow-key">
+    <div v-else-if="simulation && !family" class="flow-key">
       <button @click="emit('panel')">
         {{ scenarios[simulation.scene].name }} · {{ simulation.width / 10 }} cm
       </button>
@@ -565,15 +568,10 @@ function drop(e) {
           <div>再点一个对象，或选择墙面</div>
         </div>
         <span v-else>依次点击两个对象，测量边缘净距</span>
-        <select
-          v-if="first"
-          aria-label="测量到墙面"
-          :value="Object.hasOwn(wallNames, second) ? second : ''"
-          @change="second = $event.target.value"
-        >
-          <option value="" disabled>量到墙面</option>
-          <option v-for="(name, key) in wallNames" :key="key" :value="key">{{ name }}</option>
-        </select>
+        <ChoiceMenu v-if="first" label="测量到墙面"
+          :modelValue="Object.hasOwn(wallNames, second) ? second : ''"
+          :options="[{value:'',label:'量到墙面',disabled:true},...Object.entries(wallNames).map(([value,label])=>({value,label}))]"
+          @update:modelValue="second=$event" />
         <button v-if="measured" @click="setMode('distance')" title="重新测量"><Scan /></button>
       </template>
       <button title="关闭分析" @click="setMode('')"><X /></button>
@@ -605,7 +603,7 @@ function drop(e) {
         </button>
       </div>
       <span class="hint" v-else-if="!ghost && !placing"
-        ><MousePointer2 />{{ zoom > 100 ? '拖动画布平移' : '拖动家具摆放，点击可旋转或移除' }}</span
+        ><MousePointer2 />{{ zoom > 100 ? '拖动画布平移' : family ? (props.frame.overview ? '在右侧选择时段查看热度' : '拖动时间轴查看家庭活动') : '拖动家具摆放，点击可旋转或移除' }}</span
       >
       <small class="unit" v-if="!ghost && !placing">单位 mm</small>
     </template>

@@ -9,7 +9,7 @@ function intersects(a, b, c, d, diameter) {
   const t = Math.min(1, Math.max(0, -(x * u + y * v) / (u * u + v * v || 1)))
   return (x + t * u) ** 2 + (y + t * v) ** 2 < diameter ** 2
 }
-function sample(points, step) {
+export function sample(points, step) {
   const frames = [points[0]]
   let remaining = step
   for (let j = 1; j < points.length; j++) {
@@ -26,7 +26,7 @@ function sample(points, step) {
   if (remaining < step - 1e-6) frames.push(points.at(-1))
   return frames
 }
-function reserve(path, scheduled, others, width) {
+export function reserve(path, scheduled, others, width) {
   const end = Math.max(0, ...others.map((o) => o.start + o.frames.length))
   const blocked = (a, b, time) =>
     others.some((o) => {

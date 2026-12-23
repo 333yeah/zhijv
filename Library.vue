@@ -1,13 +1,15 @@
 <script setup>
+import {savedFloors,savedFloorsKey,restoreFloor} from './floorProjects'
+import ChoiceMenu from './ChoiceMenu.vue'
 import { ref, computed, onMounted } from 'vue'
-import { X, Trash2, BookmarkPlus, ArrowRight, Upload, Download, WandSparkles } from '@lucide/vue'
+import { X, Trash2, ChevronDown, BookmarkPlus, ArrowRight, Upload, Download, WandSparkles } from '@lucide/vue'
 import { crowd } from './crowd'
 import { compareRoutes, walkLabel } from './comparison.js'
 import { modes, scenarios, simulate, traffic, options } from './simulation'
 import { archiveKey, recoveryKey, changedIds, project, readVersions, versionsKey } from './projects'
 import { offset, objects, footprint } from './layout'
 import example from './docs/two-room.opencalque?raw'
-import ImportedPlan from './ImportedPlan.vue'
+import { customSource, parseFloorText } from './customPlan'
 import FlowLayer from './FlowLayer.vue'
 const props = defineProps([
   'items',
@@ -18,11 +20,25 @@ const props = defineProps([
   'previous',
   'compare',
   'parseProject',
-  'saveMode',
+  'saveMode','floorDoc','floorName','sampleActive',
 ])
-const emit = defineEmits(['close', 'apply', 'discard'])
+const emit = defineEmits(['close', 'apply', 'discard', 'saved', 'open','sample'])
+const floorRows=ref([])
+function openSavedFloor(row){
+  try{emit('open',restoreFloor(row.doc),row.name)}
+  catch(e){notice.value=e.message}
+}
+function deleteFloor(row){
+  if(removeId.value!==row.id){removeId.value=row.id;return}
+  try{
+    const rest=savedFloors(localStorage).filter(r=>r.id!==row.id)
+    localStorage.setItem(savedFloorsKey,JSON.stringify(rest))
+    floorRows.value=rest
+    removeId.value=''
+    notice.value='已删除本机副本，打开的图纸不受影响。'
+  }catch{notice.value='无法删除本机方案。'}
+}
 const key = archiveKey
-const external = ref(null)
 const saved = ref(null),
   incoming = ref(null),
   uploading = ref(false),
@@ -51,9 +67,14 @@ async function load(source) {
   try {
     if (source?.size > 250000) throw Error('文件超过 250 KB')
     const text = source ? await source.text() : example
-    const data = await props.parseProject(JSON.parse(text))
+    const doc = parseFloorText(text)
+    if (doc?.format === 'zhijv-floor') {
+      emit('open', customSource(doc))
+      return
+    }
+    const data = await props.parseProject(doc)
     if (data.external) {
-      external.value = { plan: data.external, text }
+      emit('open', { plan: data.external, text })
       return
     }
     incoming.value = { id: 'import', name: source.name.slice(0, 60), ...data }
@@ -83,6 +104,10 @@ const plans = ref([]),
   removeId = ref(''),
   paths = ref(),
   dialog = ref()
+const archive = computed(() => !props.compare && !props.preview && !props.saveMode)
+const showSample=ref(props.sampleActive)
+const displayComparison=computed(()=>!archive.value || showSample.value || incoming.value)
+const expanded = ref(false)
 const run = computed(() => (props.compare ? null : props.preview?.optimization))
 const trials = computed(() => {
   if (!props.preview || props.compare) return []
@@ -181,6 +206,8 @@ onMounted(async () => {
   dialog.value.showModal()
   if (props.saveMode) nameInput.value?.focus()
   try {
+    floorRows.value=savedFloors(localStorage)
+    if(props.floorDoc)name.value=props.floorName
     const rows = JSON.parse(localStorage.getItem(key) || '[]')
     if (
       !Array.isArray(rows) ||
@@ -212,10 +239,18 @@ onMounted(async () => {
       changedIds(previousSave.items, props.items).length
     )
       saved.value = { ...previousSave, settings: options(previousSave.settings) }
-    if (!right.value) right.value = saved.value?.id || rows[0]?.id || (props.previous ? 'before' : '')
+    if (archive.value) {
+      right.value = saved.value?.id || rows.find((row) => changedIds(row.items, props.items).length)?.id || ''
+      if (!right.value && props.previous) {
+        left.value = 'before'
+        right.value = 'now'
+      }
+      if (!right.value) right.value = rows[0]?.id || ''
+    }
   } catch {
     notice.value = '无法读取本机方案，请检查浏览器存储。'
   }
+  if (props.saveMode) return
   try {
     versions.value = readVersions(localStorage)
   } catch {
@@ -237,11 +272,20 @@ function save(candidate) {
   const title =
     name.value.trim() ||
     (candidate ? selectedTrial.value.name : '布局方案') + ' · ' + (plans.value.length + 1)
-  if (plans.value.some((p) => p.name === title)) {
+  if (plans.value.some((p) => p.name === title) || floorRows.value.some(p=>p.name===title)) {
     notice.value = '已有同名方案，请换个名字。'
     return
   }
   const id = crypto.randomUUID()
+  if(props.floorDoc){
+    try{
+      const rows=savedFloors(localStorage)
+      if(rows.some(r=>r.name===title)){notice.value='已有同名方案，请换个名字。';return}
+      localStorage.setItem(savedFloorsKey,JSON.stringify([{name:title,id,doc:props.floorDoc},...rows]))
+      emit('saved',title)
+    }catch{notice.value='本机存储不可用，请导出文件备份。'}
+    return
+  }
   const row = {
     id,
     name: title,
@@ -249,6 +293,7 @@ function save(candidate) {
     settings: candidate ? selectedTrial.value.settings : props.settings,
   }
   if (!store([row, ...plans.value])) return
+  if (props.saveMode) return emit('saved', title)
   if (!right.value) right.value = id
   name.value = ''
   notice.value = '已保存「' + title + '」'
@@ -277,6 +322,8 @@ function remove(id) {
   notice.value = '方案已删除'
 }
 function pick(side, id) {
+  notice.value = ''
+  removeId.value = ''
   if (side === 'left') {
     if (id === right.value) right.value = left.value
     left.value = id
@@ -290,21 +337,23 @@ function pick(side, id) {
   <dialog
     ref="dialog"
     class="library"
-    :class="{ optimizer: run }"
-    aria-label="方案库"
+    :class="{ optimizer: run, saving: saveMode, compact: !displayComparison }"
+    aria-labelledby="library-title"
     @cancel.prevent="emit('close')"
   >
-    <ImportedPlan v-if="external" :source="external" @back="external = null" />
-    <template v-else>
       <div class="library-top">
-        <h3 v-if="run"><WandSparkles />通行优化</h3>
-        <h3 v-else>{{ compare ? '修改前后对比' : preview ? 'AI 候选方案' : saveMode ? '保存当前方案' : '方案库' }}</h3>
-        <span v-if="run"
-          >{{ run.rounds.filter((r) => r.count).length }} 轮搜索 · 复测 {{ run.tested }} 套 · 保留
-          {{ trials.length }} 套</span
-        >
-        <span v-else>保存在此浏览器 · {{ plans.length }} 份</span
-        ><button title="关闭方案库" @click="emit('close')"><X /></button>
+        <h3 id="library-title" v-if="run"><WandSparkles />通行优化</h3>
+        <h3 id="library-title" v-else>
+          {{ compare ? '修改前后对比' : preview ? 'AI 候选方案' : saveMode ? '保存当前方案' : '方案库' }}
+        </h3>
+        <ChoiceMenu
+          v-if="!saveMode && displayComparison"
+          class="view-choice"
+          label="对比视图"
+          v-model="view"
+          :options="{ layout: '家具变化', ...modes }"
+        />
+        <button title="关闭方案库" @click="emit('close')"><X /></button>
       </div>
       <template v-if="run">
         <div class="trial-cards">
@@ -332,9 +381,217 @@ function pick(side, id) {
             >仍有 {{ selectedTrial.stats.total - selectedTrial.stats.trips }} 次行程受阻。</span
           >
         </div>
-        <details class="audit">
+      </template>
+      <form v-if="saveMode" @submit.prevent="save(false)">
+        <label
+          >方案名称
+          <input ref="nameInput" v-model="name" maxlength="32" placeholder="布局方案" />
+        </label>
+        <p v-if="notice" role="alert">{{ notice }}</p>
+        <div class="save-row"><span>保存在此浏览器</span><button class="primary">保存</button></div>
+      </form>
+      <template v-else>
+        <div class="library-form" v-if="archive">
+          <input
+            ref="file"
+            hidden
+            type="file"
+            accept=".opencalque,.json"
+            aria-label="载入户型文件"
+            @change="fileSelected"
+          />
+          <button @click="file.click()" :disabled="uploading"><Upload />加载户型</button>
+          <button @click="load()" :disabled="uploading">一居室示例</button>
+          <button @click="emit('sample')">三居室样板房</button>
+        </div>
+        <div v-if="archive && floorRows.length" class="saved-floors">
+          <h4>本机户型</h4>
+          <div v-for="row in floorRows" :key="row.id">
+            <button @click="openSavedFloor(row)"><strong>{{row.name}}</strong><ArrowRight/></button>
+            <button :aria-label="'删除'+row.name" title="删除本机副本" @click="deleteFloor(row)">
+              <Trash2/>{{removeId===row.id?'确认删除':''}}
+            </button>
+          </div>
+        </div>
+        <p v-if="!displayComparison && notice" role="status">{{notice}}</p>
+        <button v-if="archive && !sampleActive" @click="showSample=!showSample">
+          三居室样板房 · 已存方案与历史版本 <ChevronDown/>
+        </button>
+        <template v-if="displayComparison">
+        <h4 v-if="archive && sampleActive">三居室样板房 · 方案对比</h4>
+        <details v-if="archive && versions.length" class="notes history">
+          <summary>历史版本 · {{ versions.length }} 份</summary>
+          <p>本机保留最近 40 份，点击版本与当前布局对比，确认应用后恢复。</p>
+          <div class="version-list">
+            <button
+              v-for="row in versions"
+              :key="row.id"
+              :aria-pressed="right === row.id"
+              @click="pickTrial(row)"
+            >
+              <strong>{{ row.name }}</strong><span>{{ stamp(row.created) }}</span
+              ><small>{{ scenarios[row.settings.scene].name }} · {{ row.settings.width / 10 }} cm</small>
+            </button>
+          </div>
+        </details>
+        <p role="status" v-if="error || notice">{{ error || notice }}</p>
+        <div v-if="!selectedTrial && (other?.settings || current?.settings)" class="library-meta">
+          <label
+            ><input type="checkbox" v-model="restoreSettings" />使用{{
+              other?.settings ? '右' : '左'
+            }}侧保存的模拟参数</label
+          >
+        </div>
+        <div class="plan-columns">
+          <article v-for="({ p, result: r }, i) in columns" :key="p.id">
+            <div class="plan-title">
+              <i v-if="other && view === 'layout'" :class="{ after: i }"></i>
+              <ChoiceMenu
+                :label="i ? '右侧方案' : '左侧方案'"
+                :modelValue="p.id"
+                :options="choices.map((o) => ({ value: o.id, label: o.name }))"
+                @update:modelValue="pick(i ? 'right' : 'left', $event)"
+              />
+              <button
+                v-if="p.id.startsWith('v-') || plans.some((row) => row.id === p.id)"
+                title="删除方案"
+                @click="remove(p.id)"
+              >
+                <Trash2 />{{ removeId === p.id ? '确认删除' : '' }}
+              </button>
+              <button :title="'下载' + p.name" @click="download(p)"><Download /></button>
+            </div>
+            <svg v-if="paths" viewBox="-200 -200 12400 9400" class="thumb">
+              <rect width="12000" height="9000" fill="#f8f4ed" />
+              <g v-html="view === 'layout' ? paths.base : paths.open" />
+              <g
+                v-for="item in p.items.filter((v) => !v.fixed)"
+                :key="item.id"
+                :transform="
+                  'translate(' +
+                  item.x +
+                  ' ' +
+                  item.y +
+                  ') rotate(' +
+                  item.angle +
+                  ') translate(' +
+                  offset(item.key, 0)
+                    .map((v) => -v)
+                    .join(' ') +
+                  ')'
+                "
+                v-html="paths[item.key]"
+              />
+              <g
+                v-if="view === 'layout'"
+                :stroke="i ? '#007e68' : '#d75b1e'"
+                :fill="i ? '#10bd96' : '#fb995a'"
+                stroke-width="48"
+                fill-opacity=".28"
+              >
+                <template v-for="obj in p.items.filter((obj) => highlights.includes(obj.id))" :key="obj.id">
+                  <polygon v-for="poly in footprint(obj)" :points="poly.join(' ')" />
+                </template>
+              </g>
+              <FlowLayer v-else :result="r" :focus="-1" :motion="false" />
+            </svg>
+            <div class="score-line">
+              空间质量 <strong>{{ r.quality.score }}</strong>分
+              <span
+                v-if="i && r.quality.score !== a.quality.score"
+                :class="r.quality.score > a.quality.score ? 'gain' : 'loss'"
+              >
+                {{ delta(r.quality.score - a.quality.score) }}
+              </span>
+              <small>可达路线 {{ r.passed }} / {{ r.routes.length }}</small>
+            </div>
+          </article>
+        </div>
+        <div v-if="other" class="changes">
+          <span>{{ diff.length > 1 ? diff.length + ' 件家具变动' : diff[0] || '两份布局相同' }}</span>
+          <span v-if="walk.gained.length" class="gain">恢复通行 {{ walk.gained.length }} 条</span>
+          <span v-if="walk.lost.length" class="loss">新增受阻 {{ walk.lost.length }} 条</span>
+          <span v-if="b.quality.warnings !== a.quality.warnings"
+            >使用受限 {{ a.quality.warnings }} → {{ b.quality.warnings }} 处</span
+          >
+        </div>
+        <div class="comparison-tools">
+          <button :aria-expanded="expanded" @click="expanded = !expanded">详细指标 <ChevronDown /></button>
+          <button v-if="preview && !compare" @click="emit('discard')">放弃试摆</button>
+          <button v-if="selectedTrial" @click="save(true)"><BookmarkPlus />保存试摆</button>
+          <template v-for="{ p } in columns" :key="p.id">
+            <button
+              v-if="p.id !== 'now'"
+              class="primary"
+              :disabled="busy || uploading"
+              @click="emit('apply', p.items, chosenSettings)"
+            >
+              {{
+                p.trial
+                  ? run
+                    ? '确认应用' + p.name
+                    : '确认应用 AI 方案'
+                  : p.id === 'before'
+                    ? '恢复修改前'
+                    : columns.every((c) => c.p.id !== 'now')
+                      ? '应用' + (p.id === left ? '左' : '右') + '侧方案'
+                      : '应用此方案'
+              }}
+              <ArrowRight />
+            </button>
+          </template>
+        </div>
+        <section v-if="expanded" class="report">
+          <b
+            >{{ scenarios[chosenSettings.scene].name }} · {{ chosenSettings.width / 10 }} cm ·
+            {{ chosenSettings.speed }} m/s</b
+          >
+          <p v-if="diff.length > 1">{{ diff.join('，') }}</p>
+          <p v-if="walk?.gained.length">恢复通行 · {{ walk.gained.join('、') }}</p>
+          <p v-if="walk?.lost.length">新增受阻 · {{ walk.lost.join('、') }}</p>
+          <p v-if="other">{{ walkLabel(walk) }}</p>
+          <p v-if="view === 'heat'">固定色阶 0–{{ chosenSettings.heatLimit }} 次</p>
+          <div class="plan-columns">
+            <article v-for="{ p, result: r, heat } in columns" :key="p.id">
+              <b>{{ p.name }}</b>
+              <div class="metric">
+                <span>可达路线 {{ r.passed }} / {{ r.routes.length }}</span
+                ><span>可达行程 {{ r.tripsOk }} / {{ r.total }}</span
+                ><span v-if="!other">累计 {{ r.meters }} m</span>
+              </div>
+              <div class="metric" style="flex-wrap: wrap">
+                <span v-for="profile in r.profiles"
+                  >{{ profile.width / 10 }} cm · {{ profile.passed }} / {{ profile.routes.length }}</span
+                >
+              </div>
+              <div class="metric">
+                <span>热度峰值 {{ heat }} 次</span><span>使用受限 {{ r.quality.warnings }} 处</span
+                ><span>冲突 {{ r.issues.length }} 处</span>
+              </div>
+              <div class="metric" v-if="view === 'crowd'">
+                <template v-if="crowd(r).walkers.length"
+                  ><span>等待 {{ crowd(r).delayed }} 人</span><span>共等待 {{ crowd(r).wait }} s</span
+                  ><span>全部到达 {{ crowd(r).seconds }} s</span></template
+                >
+                <span v-else>无可达行程</span>
+              </div>
+              <div v-for="f in r.quality.factors">{{ f.label }} · {{ f.points }} / {{ f.max }}</div>
+              <div v-for="route in r.routes">
+                {{ route.name }} · {{ route.reason || route.meters + ' m' }}
+                {{ route.gap ? ' · ' + route.gap.pair.join(' / ') + ' ' + route.gap.mm + ' mm' : '' }}
+              </div>
+              <div v-for="z in r.zones.filter((z) => z.hits.length)">
+                {{ z.room }} · {{ z.name }}{{ z.label }}受{{ z.hits.join('、') }}影响
+              </div>
+              <div v-for="issue in r.issues">{{ issue }}</div>
+            </article>
+          </div>
+        </section>
+        <details v-if="run" class="audit">
           <summary>
-            诊断与复测记录{{ checks.length ? ' · ' + checks.length + ' 组场景与宽度通过复核' : '' }}
+            诊断与复测记录 · {{ run.rounds.filter((r) => r.count).length }} 轮搜索 · {{ run.tested }} 套{{
+              checks.length ? ' · ' + checks.length + ' 组场景与宽度通过复核' : ''
+            }}
           </summary>
           <template v-if="checks.length">
             <b>{{ selectedTrial.name }} 相对原图</b>
@@ -390,188 +647,17 @@ function pick(side, id) {
             件。优先恢复重点路线，再比较各档可达行程、重点路线长度、通行余量、质量分和移动成本。只展示复测有改善的方案。
           </p>
         </details>
+        </template>
       </template>
-      <div class="library-form" v-if="!run">
-        <input
-          ref="file"
-          hidden
-          type="file"
-          accept=".opencalque,.json"
-          aria-label="载入户型文件"
-          @change="fileSelected"
-        />
-        <button @click="file.click()" :disabled="uploading"><Upload />加载户型</button>
-        <button @click="load()" :disabled="uploading" v-if="!compare && !preview">一居室示例</button>
-        <button @click="download(choices[0])"><Download />下载项目</button>
-        <input ref="nameInput" v-model="name" @keydown.enter.prevent="!$event.isComposing && save(false)" maxlength="32" placeholder="方案名称" aria-label="方案名称" />
-        <button @click="save(false)"><BookmarkPlus />保存当前</button>
-        <button v-if="selectedTrial" @click="save(true)">保存试摆</button>
-        <button v-if="preview && !compare" @click="emit('discard')">放弃试摆</button>
-      </div>
-      <details v-if="!run && versions.length" class="notes history">
-        <summary>历史版本 · {{ versions.length }} 份</summary>
-        <p>本机保留最近 40 份，点击版本与当前布局对比，确认应用后恢复。</p>
-        <div class="version-list">
-          <button
-            v-for="row in versions"
-            :key="row.id"
-            :aria-pressed="right === row.id"
-            @click="pickTrial(row)"
-          >
-            <strong>{{ row.name }}</strong><span>{{ stamp(row.created) }}</span
-            ><small>{{ scenarios[row.settings.scene].name }} · {{ row.settings.width / 10 }} cm</small>
-          </button>
-        </div>
-      </details>
-      <p role="status" v-if="error || notice">{{ error || notice }}</p>
-      <div class="library-meta">
-        <button v-if="run && selectedTrial" @click="save(true)" class="save-trial">
-          <BookmarkPlus />保存所选
-        </button>
-        <button v-if="run" @click="emit('discard')">放弃试摆</button>
-        {{ scenarios[chosenSettings.scene].name }} · {{ chosenSettings.width / 10 }} cm ·
-        {{ chosenSettings.speed }} m/s
-        <label v-if="!selectedTrial && (other?.settings || current?.settings)"
-          ><input type="checkbox" v-model="restoreSettings" />使用{{
-            other?.settings ? '右' : '左'
-          }}侧保存参数对比及应用</label
-        >
-        <select aria-label="对比视图" v-model="view">
-          <option value="layout">家具变化</option>
-          <option v-for="(title, k) in modes" :value="k">{{ title }}</option>
-        </select>
-      </div>
-      <div v-if="other" class="delta">
-        <b>右侧相对左侧</b>
-        <span>评分 {{ delta(b.quality.score - a.quality.score) }}</span
-        ><span>可达行程 {{ a.tripsOk }} → {{ b.tripsOk }} 次</span>
-        <span>使用受限 {{ a.quality.warnings }} → {{ b.quality.warnings }} 处</span>
-        <span>{{ walkLabel(walk) }}</span>
-        <div class="gain" v-if="walk.gained.length">恢复通行 · {{ walk.gained.join('、') }}</div>
-        <div class="loss" v-if="walk.lost.length">新增受阻 · {{ walk.lost.join('、') }}</div>
-        <div>{{ diff.join('，') || '两份布局相同' }}</div>
-      </div>
-      <div class="plan-columns">
-        <article v-for="({ p, result: r, heat }, i) in columns" :key="p.id">
-          <div class="library-form">
-            <select
-              :aria-label="i ? '右侧方案' : '左侧方案'"
-              :value="p.id"
-              @change="pick(i ? 'right' : 'left', $event.target.value)"
-            >
-              <option v-for="option in choices" :value="option.id">{{ option.name }}</option>
-            </select>
-            <button
-              v-if="p.id.startsWith('v-') || plans.some((row) => row.id === p.id)"
-              title="删除方案"
-              @click="remove(p.id)"
-            >
-              <Trash2 />{{ removeId === p.id ? '确认删除' : '' }}
-            </button>
-            <strong>{{ r.quality.score }} 分</strong>
-          </div>
-          <svg v-if="paths" viewBox="-200 -200 12400 9400" class="thumb">
-            <rect width="12000" height="9000" fill="#f8f4ed" />
-            <g v-html="view === 'layout' ? paths.base : paths.open" />
-            <g
-              v-for="item in p.items.filter((v) => !v.fixed)"
-              :key="item.id"
-              :transform="
-                'translate(' +
-                item.x +
-                ' ' +
-                item.y +
-                ') rotate(' +
-                item.angle +
-                ') translate(' +
-                offset(item.key, 0)
-                  .map((v) => -v)
-                  .join(' ') +
-                ')'
-              "
-              v-html="paths[item.key]"
-            />
-            <g
-              v-if="view === 'layout'"
-              :stroke="i ? '#007e68' : '#d75b1e'"
-              :fill="i ? '#10bd96' : '#fb995a'"
-              stroke-width="48"
-              fill-opacity=".28"
-            >
-              <template v-for="obj in p.items.filter((obj) => highlights.includes(obj.id))" :key="obj.id">
-                <polygon v-for="poly in footprint(obj)" :points="poly.join(' ')" />
-              </template>
-            </g>
-            <FlowLayer v-else :result="r" :focus="-1" :motion="false" />
-          </svg>
-          <div class="metric">
-            <span>可达路线 {{ r.passed }} / {{ r.routes.length }}</span
-            ><span>可达行程 {{ r.tripsOk }} / {{ r.total }}</span
-            ><span v-if="!other">累计 {{ r.meters }} m</span>
-          </div>
-          <div class="metric" style="flex-wrap: wrap">
-            <span v-for="profile in r.profiles"
-              >{{ profile.width / 10 }} cm · {{ profile.passed }} / {{ profile.routes.length }}</span
-            >
-          </div>
-          <div class="metric" v-if="!run || view === 'heat'">
-            <span>热度峰值 {{ heat }} 次</span><span>使用受限 {{ r.quality.warnings }} 处</span
-            ><span>冲突 {{ r.issues.length }} 处</span>
-          </div>
-          <div class="metric" v-if="view === 'crowd'">
-            <template v-if="crowd(r).walkers.length"
-              ><span>等待 {{ crowd(r).delayed }} 人</span><span>共等待 {{ crowd(r).wait }} s</span
-              ><span>全部到达 {{ crowd(r).seconds }} s</span></template
-            >
-            <span v-else>无可达行程</span>
-          </div>
-          <details class="notes">
-            <summary>评分和路线详情</summary>
-            <div v-for="f in r.quality.factors">{{ f.label }} · {{ f.points }} / {{ f.max }}</div>
-            <div v-for="route in r.routes">
-              {{ route.name }} · {{ route.reason || route.meters + ' m' }}
-              {{ route.gap ? ' · ' + route.gap.pair.join(' / ') + ' ' + route.gap.mm + ' mm' : '' }}
-            </div>
-            <div v-for="z in r.zones.filter((z) => z.hits.length)">
-              {{ z.room }} · {{ z.name }}{{ z.label }}受{{ z.hits.join('、') }}影响
-            </div>
-            <div v-for="issue in r.issues">{{ issue }}</div>
-          </details>
-          <div v-if="p.id !== 'now'" class="plan-actions">
-            <button :title="'下载' + p.name" @click="download(p)"><Download /></button>
-            <button
-              class="primary"
-              :disabled="busy || uploading"
-              @click="emit('apply', p.items, chosenSettings)"
-            >
-              {{
-                p.trial
-                  ? run
-                    ? '确认应用' + p.name
-                    : '确认应用 AI 方案'
-                  : p.id === 'before'
-                    ? '恢复修改前'
-                    : '应用此方案'
-              }}
-              <ArrowRight />
-            </button>
-          </div>
-        </article>
-      </div>
-      <p>
-        <span v-if="view === 'layout' && other">橙色标出左侧差异，绿色标出右侧差异。</span>
-        {{
-          other
-            ? '步行距离仅比较两侧均可达的行程，按次数累计。'
-            : '可加载智居项目 JSON 或单页 .opencalque 图纸。'
-        }}{{
-          view === 'heat' ? '两侧使用固定 0–' + chosenSettings.heatLimit + ' 次色阶。' : ''
-        }}应用后可撤销。
-      </p>
-    </template>
   </dialog>
 </template>
 <style scoped>
+.library.compact { width:min(540px,95vw); }
+.saved-floors>div { display:flex; align-items:center; border-bottom:1px solid var(--line); }
+.saved-floors button:first-child { flex:1; justify-content:space-between; overflow-wrap:anywhere; }
+.saved-floors button:last-child { color:var(--muted); flex:none; }
+.saved-floors button:last-child:hover { color:#ae4629; }
+
 .version-list {
   max-height: 160px;
   overflow: auto;
@@ -603,6 +689,7 @@ function pick(side, id) {
   padding: 22px 26px;
   border-radius: 18px;
   max-height: 94dvh;
+  overscroll-behavior: contain;
   scrollbar-width: thin;
 }
 .library::backdrop {
@@ -611,8 +698,7 @@ function pick(side, id) {
 .library-top,
 .library-meta,
 .library-form,
-.metric,
-.delta {
+.metric {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -621,10 +707,20 @@ function pick(side, id) {
   margin: 0;
   font-size: 19px;
 }
-.library-top button,
-.library-meta select,
-.library-form strong {
-  margin-left: auto;
+.library-top {
+  position: sticky;
+  top: -22px;
+  background: white;
+  z-index: 2;
+  padding: 14px 0;
+  margin: -8px 0 10px;
+  border-bottom: 1px solid var(--line);
+}
+.library-top h3 {
+  margin-right: auto;
+}
+.library-top button {
+  padding: 8px;
 }
 .library-top span,
 .library-meta,
@@ -642,12 +738,7 @@ p {
   background: var(--tint);
   color: var(--accent);
 }
-.library-form strong {
-  font-size: 19px;
-  color: var(--accent);
-}
-input,
-select {
+input {
   color: var(--ink);
   background: white;
   padding: 8px;
@@ -657,28 +748,138 @@ select {
   min-width: 0;
   max-width: 60%;
 }
-.library-form select {
-  flex: 1;
-  font-weight: 600;
-}
-.delta {
-  background: var(--tint);
-  padding: 10px 14px;
-  color: #264d93;
-  border-radius: 9px;
-  font-size: 13px;
-  flex-wrap: wrap;
-  gap: 5px 18px;
-}
-.delta div {
-  width: 100%;
-  color: #515675;
-}
-.delta .gain {
+.gain {
   color: #08745b;
 }
-.delta .loss {
+.loss {
   color: #b43e21;
+}
+.library.saving {
+  width: min(390px, 94vw);
+}
+.saving label {
+  display: grid;
+  gap: 7px;
+  margin: 20px 0;
+}
+.saving input {
+  max-width: 100%;
+  padding: 10px;
+}
+.saving p {
+  color: #b43e21;
+}
+.save-row,
+.score-line,
+.plan-title,
+.comparison-tools,
+.changes {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.save-row {
+  justify-content: space-between;
+}
+.plan-title {
+  height: 42px;
+  margin-bottom: 6px;
+}
+.plan-title i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #d75b1e;
+  flex: none;
+}
+.plan-title i.after {
+  background: #007e68;
+}
+.plan-title .choice {
+  margin-right: auto;
+}
+.plan-title :deep(.choice-toggle) {
+  border: 0;
+  font-size: 15px;
+  padding: 5px 6px;
+  font-weight: 600;
+}
+.plan-title button {
+  padding: 6px;
+  white-space: nowrap;
+}
+.score-line {
+  padding: 12px 0;
+  font-variant-numeric: tabular-nums;
+}
+.score-line strong {
+  color: var(--ink);
+  font-size: 24px;
+  line-height: 32px;
+  margin: 0 -3px 0 3px;
+}
+.score-line small {
+  margin-left: auto;
+  font-size: inherit;
+}
+.score-line span {
+  font-weight: 600;
+  margin-left: 3px;
+}
+.changes {
+  gap: 4px 20px;
+  flex-wrap: wrap;
+  color: var(--ink);
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+.comparison-tools {
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+.comparison-tools button:first-child {
+  margin: 0 auto 0 -10px;
+}
+.comparison-tools [aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.report {
+  margin-top: 15px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.report article {
+  margin-top: 14px;
+  font-size: 12px;
+  line-height: 1.9;
+  color: var(--muted);
+}
+.report b {
+  color: var(--ink);
+}
+@media (max-width: 600px) {
+  .library-top {
+    top: -13px;
+    padding: 10px 0;
+    gap: 4px;
+  }
+  .library-top h3 {
+    font-size: 16px;
+  }
+  .comparison-tools button {
+    padding: 8px;
+    font-size: 12px;
+  }
+  .plan-title {
+    height: 34px;
+  }
+  .score-line {
+    padding: 6px 0;
+  }
 }
 .audit table {
   border-collapse: collapse;
@@ -712,19 +913,22 @@ article {
 .thumb {
   display: block;
   width: 100%;
-  max-height: 34vh;
+  max-height: 37vh;
+  padding: 14px;
+  aspect-ratio: 1.32;
   background: #f7f8fb;
   border-radius: 10px;
+}
+@media (max-width: 785px) {
+  .plan-columns { gap: 8px; }
+  .thumb { max-height: 22dvh; padding: 8px; }
+  .changes { gap: 4px 12px; font-size: 12px; padding: 10px 0; }
 }
 .metric {
   justify-content: space-between;
   padding: 7px 2px;
   font-size: 12px;
   border-bottom: 1px solid var(--line);
-}
-article .primary {
-  width: 100%;
-  padding: 8px;
 }
 p {
   margin: 10px 0 0;
@@ -739,22 +943,11 @@ p {
   .library-form button {
     padding: 7px;
   }
-  .library-form input {
-    width: 100%;
-    max-width: 100%;
-  }
+
   .metric {
     gap: 2px;
     font-size: 11px;
   }
-}
-.plan-actions {
-  display: flex;
-  gap: 6px;
-}
-.library-form input:not([type='file']) {
-  flex: 1;
-  min-width: 116px;
 }
 .library-meta input {
   vertical-align: middle;
@@ -839,30 +1032,8 @@ p {
   cursor: pointer;
   display: list-item;
 }
-.optimizer .library-meta {
-  margin: 5px 0;
-  gap: 7px;
-  flex-wrap: wrap;
-}
-.optimizer .library-meta button {
-  padding: 5px 8px;
-  background: #f5f5fb;
-}
-.optimizer .library-meta .save-trial {
-  color: var(--accent);
-  font-weight: 600;
-}
-.optimizer .library-form {
-  margin: 7px 0;
-}
 .optimizer .thumb {
   max-height: 29vh;
-}
-.optimizer .notes {
-  margin: 6px 0;
-}
-.optimizer .delta {
-  padding: 7px 12px;
 }
 @media (max-width: 650px) {
   .trial-cards {
@@ -880,9 +1051,6 @@ p {
   }
   .trial-cards strong {
     font-size: 18px;
-  }
-  .optimizer .library-meta button {
-    font-size: 11px;
   }
   .optimizer .thumb {
     max-height: 22vh;

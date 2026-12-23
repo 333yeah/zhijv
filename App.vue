@@ -1,5 +1,7 @@
 <script setup>
-import { ref, computed, nextTick, onMounted } from 'vue'
+import FamilyDay from './FamilyDay.vue'
+const family = ref(false), frame = shallowRef({dots:[]})
+import { ref, shallowRef, watch, computed, nextTick, onMounted } from 'vue'
 import {
   Send,
   ChartNoAxesColumn,
@@ -8,7 +10,7 @@ import {
   Plus,
   Save,
   LayoutTemplate,
-  ArrowUpRight,
+  ArrowUpRight, ArrowLeft, ChevronRight, FileUp,
   Download,
   Undo2,
   RotateCcw,
@@ -23,6 +25,12 @@ import {
   X,
   Box,
 } from '@lucide/vue'
+import ProjectSwitch from './ProjectSwitch.vue'
+import {newTab,readTabs,writeTabs,snapshot} from './floorProjects'
+import ImportedPlan from './ImportedPlan.vue'
+import { presets } from './floorPresets'
+import { customSource } from './customPlan'
+import CustomImport from './CustomImport.vue'
 import Furniture from './Furniture.vue'
 import { recoveryKey, changedIds, previewKey, readPreview, recordVersions } from './projects'
 import Library from './Library.vue'
@@ -31,8 +39,63 @@ import SimulationPanel from './SimulationPanel.vue'
 import { buildGrid, options, simulate, scenarios } from './simulation'
 import { doorStates } from './spatial'
 import { describe, objects } from './layout'
-// New projects open with noopener so the current drawing and chat stay in their own tab.
 const newProject = ref(null)
+const entry = ref('')
+const storageWarning = ref('')
+let restored
+try { restored = readTabs(sessionStorage) }
+catch { storageWarning.value = '未能恢复本页草稿，请从方案库打开。' }
+const floors = shallowRef(restored?.tabs || [])
+const sampleOpen = ref(restored?.sample ?? true)
+const current = ref(restored?.current ?? 0)
+const workspace = ref(null)
+const floor = computed(() => floors.value[current.value - 1])
+const floorSimulation = ref(false)
+const pendingClose = ref(null)
+const projectOptions = computed(() => [
+  ...(sampleOpen.value ? [{ value: 0, label: '三居室方案' }] : []),
+  ...floors.value.map((tab, i) => ({value:i+1,label:tab.label})),
+])
+function persist() {
+  try {
+    writeTabs(sessionStorage, floors.value, current.value, sampleOpen.value)
+    storageWarning.value = ''
+  } catch { storageWarning.value = '草稿写入失败，请导出图纸。' }
+}
+watch([current, floors, sampleOpen],persist)
+function openFloor(source,title) {
+  library.value = false
+  newProject.value.close()
+  const name=title || source.plan.name
+  let label=name, n=1
+  while(projectOptions.value.some(o=>o.label===label))label=name+' · '+(++n)
+  floors.value = [...floors.value, newTab(source,label)]
+  current.value = floors.value.length
+  floorSimulation.value = false
+}
+function openSample() {
+  sampleOpen.value = true
+  current.value = 0
+  library.value = false
+}
+function closeTab(row) {
+  const i=row.value
+  if(i===0)sampleOpen.value=false
+  else floors.value=floors.value.filter((_,k)=>k!==i-1)
+  if(current.value===i) current.value=floors.value.length?Math.min(Math.max(1,i),floors.value.length):sampleOpen.value?0:-1
+  else if(i>0 && current.value>i)current.value--
+  pendingClose.value=null
+}
+function requestClose(row) {
+  if(row.value===0)closeTab(row)
+  else pendingClose.value=row
+}
+const activeMode = computed(() => floor.value ? floorSimulation.value : simActive.value)
+function changeMode(value) {
+  if (floor.value) floorSimulation.value = value
+  else showSimulation(value)
+}
+const importOpen = ref(false)
 const start = new URLSearchParams(location.search).get('new')
 if (start === 'empty' || start === 'sample') {
   if (!sessionStorage.zhijv && start === 'empty') sessionStorage.zhijvDrawing = '[]'
@@ -77,6 +140,14 @@ function pickEndpoint(id) {
 }
 const archiveOnly = ref(false)
 const saveMode = ref(false)
+const savedTitle = ref('')
+let saveTimer
+function savedPlan(title) {
+  library.value = false
+  savedTitle.value = title
+  clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => { savedTitle.value = '' }, 2400)
+}
 function openLibrary(before = false, archive = false, save = false) {
   saveMode.value = save
   archiveOnly.value = archive
@@ -174,6 +245,7 @@ async function apply(items, savedSettings) {
   const ok = await action('apply', { items: items.filter((i) => !i.fixed) }, savedSettings)
   if (ok) {
     library.value = false
+    openSample()
     showSimulation(true)
     backup()
   }
@@ -185,6 +257,7 @@ const grid = computed(() =>
 const metrics = computed(() =>
   layout.value.items.length ? simulate(layout.value.items, settings.value, grid.value) : null,
 )
+watch([simActive,current],()=>{family.value=false})
 const simulation = computed(() => (simActive.value ? metrics.value : null))
 function configure(patch) {
   picking.value = ''
@@ -376,7 +449,7 @@ async function send(text) {
 onMounted(() => action('state'))
 </script>
 <template>
-  <header>
+  <header :class="{ multi: projectOptions.length }">
     <div class="brand">
       <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
         <path d="M2 14 16 3l14 11v14H2Z M16 3l-2 20" fill="none" stroke="currentColor"
@@ -384,13 +457,21 @@ onMounted(() => action('state'))
       </svg>智居
     </div>
     <i />
-    <div class="project">三居室方案 <span>108 m²</span></div>
-    <button class="new-project" @click="newProject.showModal()" title="新建方案"><Plus />新建</button>
-    <nav class="workspace-tabs">
-      <button :aria-pressed="!simActive" @click="showSimulation(false)"><PencilRuler />布局设计</button>
-      <button :aria-pressed="simActive" @click="showSimulation(true)"><Activity />生活模拟</button>
+    <ProjectSwitch v-if="projectOptions.length" @close="requestClose" v-model="current"
+      :options="projectOptions" :disabled="workspace?.busy || busy" />
+
+    <button class="new-project" :disabled="workspace?.busy" @click="newProject.showModal()" title="新建方案"><Plus />新建</button>
+    <nav v-if="current>=0" class="workspace-tabs">
+      <button title="布局设计" :aria-pressed="!activeMode" @click="changeMode(false)"><PencilRuler />布局设计</button>
+      <button title="生活模拟" :aria-pressed="activeMode" @click="changeMode(true)"><Activity />生活模拟</button>
     </nav>
-    <div class="actions">
+    <div v-if="floor" class="actions">
+      <button :disabled="workspace?.busy || busy" @click="openLibrary(false, true)" aria-label="打开方案库" title="打开方案库或导入户型"><FolderOpen /><b>打开</b></button>
+      <button :disabled="!workspace?.canExport || workspace?.busy" @click="openLibrary(false,true,true)" title="保存方案"><Save/><b>保存</b></button>
+      <button :disabled="!workspace?.canUndo" @click="workspace.undo()" title="撤销上一轮"><Undo2 /></button>
+      <button class="primary" :disabled="!workspace?.canExport" @click="workspace.download()" title="导出图纸"><Download />导出<span>图纸</span></button>
+    </div>
+    <div v-else-if="current===0" class="actions">
       <button
         :disabled="busy || !layout.items.length"
         @click="openLibrary(false, true)"
@@ -411,7 +492,15 @@ onMounted(() => action('state'))
       </button>
     </div>
   </header>
-  <main>
+  <ImportedPlan v-if="floor" ref="workspace" :key="floor.id" @changed="persist" :source="floor.source" :state="floor.state"
+    v-model:simulating="floorSimulation" />
+  <section class="empty-workspace" v-else-if="current<0">
+    <h2>选择一张图纸开始设计</h2>
+    <button class="primary" @click="newProject.showModal()"><Plus/>新建方案</button>
+    <button @click="openLibrary(false,true)"><FolderOpen/>打开方案库</button>
+    <button @click="openSample">返回三居室样板房</button>
+  </section>
+  <main v-else>
     <Plan
       :items="layout.items"
       :busy="busy"
@@ -422,7 +511,7 @@ onMounted(() => action('state'))
       @endpoint="pickEndpoint"
       @cancel="choose()"
       :analysis="analysis"
-      :simulation="simulation"
+      :simulation="simulation" :family="family" :frame="frame"
       :focus="focus"
       :motion="motion"
       @configure="configure"
@@ -438,7 +527,7 @@ onMounted(() => action('state'))
         <button :aria-pressed="!assets" @click="showAssets(false)"><MessageSquare />布局助手</button>
         <button :aria-pressed="assets" @click="showAssets(true)"><Sofa />家具素材库</button>
       </nav>
-      <div class="summary-bar" v-if="metrics && (!simulation || layout.previous)">
+      <div class="summary-bar" v-if="metrics && !simulation">
         <button @click="score" title="查看空间质量评分">
           <ChartNoAxesColumn />空间质量 <strong>{{ metrics.quality.score }}</strong><small>/ 100</small>
         </button>
@@ -459,13 +548,19 @@ onMounted(() => action('state'))
         @rotate="angle = (angle + 90) % 360"
       />
 
-      <nav v-if="simulation" class="side-tabs">
-        <button :aria-pressed="panel" @click="panel = true"><Activity />模拟设置</button>
+      <KeepAlive>
+        <FamilyDay v-if="family && simulation" :items="layout.items" :grid="grid" :width="settings.width" :speed="settings.speed" @frame="frame=$event" @close="family=false" />
+      </KeepAlive>
+      <nav v-if="simulation && !family" class="side-tabs">
+        <button @click="family=true; picking=''">家庭的一天</button>
+        <button :aria-pressed="panel" @click="panel = true"><Activity />模拟分析</button>
         <button :aria-pressed="!panel" @click="showChat"><MessageSquare />布局助手</button>
       </nav>
       <SimulationPanel
-        v-if="simulation && panel"
+        v-if="simulation && panel && !family"
         :result="simulation"
+        :compare="!!layout.previous && !busy"
+        @compare="openLibrary(true)"
         :items="layout.items"
         :picking="picking"
         @pick="picking = picking === $event ? '' : $event"
@@ -476,7 +571,7 @@ onMounted(() => action('state'))
         @motion="motion = !motion"
         @chat="showChat"
       />
-      <div v-show="!assets && (!panel || !simulation)" class="chat-area">
+      <div v-show="!family && !assets && (!panel || !simulation)" class="chat-area">
         <div class="thread" ref="thread">
           <div v-if="!layout.history.length && !pending" class="welcome">
             <h2>想调整哪里？</h2>
@@ -601,6 +696,7 @@ onMounted(() => action('state'))
       </div>
     </aside>
   </main>
+  <div role="status" v-if="savedTitle" class="saved-toast">已保存「{{ savedTitle }}」</div>
   <Library
     v-if="library"
     :items="layout.items"
@@ -612,23 +708,53 @@ onMounted(() => action('state'))
     :saveMode="saveMode"
     :parseProject="parseProject"
     :settings="settings"
+    :floorDoc="saveMode && floor ? snapshot(floor) : null"
+    :floorName="floor?.label"
+    :sampleActive="current===0"
+    @sample="openSample"
+    @open="openFloor"
+    @saved="savedPlan"
     @apply="apply"
     @close="library = false"
     @discard="discard"
   />
-  <dialog ref="newProject" class="project-dialog" aria-labelledby="new-title">
-    <div><h2 id="new-title">新建方案</h2><button aria-label="关闭" @click="newProject.close()"><X /></button></div>
-    <p>在新标签页开始设计，当前图纸和对话会保留。</p>
-    <a href="/?new=empty" target="_blank" rel="noopener" @click="newProject.close()">
-      <LayoutTemplate /><span>空房布局<small>108 m² 三居室，保留墙体、门窗和固定设施</small></span><ArrowUpRight />
-    </a>
-    <a href="/?new=sample" target="_blank" rel="noopener" @click="newProject.close()">
-      <Sofa /><span>从样板房开始<small>108 m² 三居室，已布置家具</small></span><ArrowUpRight />
-    </a>
-    <button :disabled="busy || !layout.items.length" @click="newProject.close(); openLibrary(false, true)">
-      <FolderOpen />打开已有方案或导入户型
-    </button>
+  <dialog ref="newProject" class="project-dialog" aria-labelledby="new-title"
+    :class="{ custom: entry === '自定义户型' }"
+    @close="entry = ''; importOpen = false">
+    <div>
+      <button v-if="entry" aria-label="返回新建方案" @click="entry = ''"><ArrowLeft /></button>
+      <h2 id="new-title">{{ entry || '新建方案' }}</h2>
+      <button aria-label="关闭" @click="newProject.close()"><X /></button>
+    </div>
+    <CustomImport v-if="importOpen" v-show="entry === '自定义户型'" @open="openFloor" />
+    <nav class="project-options" v-if="entry === '预设户型'">
+      <button v-for="doc in presets" :key="doc.name" @click="openFloor(customSource(doc))">
+        <svg :viewBox="[-160,-160,doc.width+320,doc.height+320].join(' ')" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="260">
+          <rect :width="doc.width" :height="doc.height"/>
+          <path v-for="[x,y,u,v] in doc.walls" :d="'M'+x+' '+y+'L'+u+' '+v"/>
+          <path v-for="[x,y,u,v] in doc.doors" :d="'M'+x+' '+y+'L'+u+' '+v" stroke="white" stroke-width="300"/>
+        </svg>
+        <span>{{ doc.name }}<small>{{ doc.width * doc.height / 1e6 }} m² · 空房</small></span><ChevronRight />
+      </button>
+    </nav>
+    <nav class="project-options" v-else-if="!entry">
+      <button @click="importOpen = true; entry = '自定义户型'">
+        <FileUp /><span>自定义户型<small>粘贴或上传自己的户型 JSON</small></span><ChevronRight />
+      </button>
+      <button @click="entry = '预设户型'">
+        <LayoutTemplate /><span>预设户型<small>从一居室、两居室或三居室开始</small></span><ChevronRight />
+      </button>
+    </nav>
   </dialog>
+  <div v-if="storageWarning" role="alert" class="saved-toast">{{ storageWarning }}</div>
+  <div class="modal" v-if="pendingClose" @click.self="pendingClose=null">
+    <section role="dialog" aria-label="关闭方案">
+      <h3>关闭「{{ pendingClose.label }}」？</h3>
+      <p>本页草稿和未保存的修改会丢失。方案库里的副本会保留。</p>
+      <button @click="pendingClose=null">取消</button>
+      <button class="primary" @click="closeTab(pendingClose)">确认关闭</button>
+    </section>
+  </div>
   <div class="modal" v-if="confirmReset" @click.self="confirmReset = false">
     <section role="dialog">
       <h3>恢复原始布局？</h3>

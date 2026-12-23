@@ -17,7 +17,6 @@ export const STEP = 25,
   COLS = 12000 / STEP + 1,
   ROWS = 9000 / STEP + 1
 export const HEAT_LIMIT = 50
-const size = COLS * ROWS
 export const widths = [500, 650, 800]
 export const places = {
   entry: '入户门',
@@ -71,7 +70,7 @@ export const modes = {
   quality: '空间质量',
   crowd: '多人避让',
 }
-const routeColors = ['#345ee8', '#138ca5', '#1384c8', '#4c70da', '#346cd3', '#167dab', '#5264bd', '#117f98']
+export const routeColors = ['#345ee8', '#138ca5', '#1384c8', '#4c70da', '#346cd3', '#167dab', '#5264bd', '#117f98']
 export const colors = ['#5847db', '#008673', '#d85825', '#007bbf', '#ba3683', '#b27408', '#58688c', '#32842f']
 export const point = (i) => [(i % COLS) * STEP, Math.floor(i / COLS) * STEP]
 const at = (x, y) => y * COLS + x
@@ -219,7 +218,7 @@ export function placeName(items, key) {
   const item = items.find((i) => 'item:' + i.id === key)
   return (item ? objects[item.key][0] : '已移除的家具') + ' · ' + key.slice(-4)
 }
-function anchor(items, key) {
+export function anchor(items, key) {
   if (key === 'entry') return [11400, 4600, '走廊']
   if (key === 'kitchen') return [6650, 7800, '客餐厅']
   const explicit = key.startsWith('item:')
@@ -237,7 +236,7 @@ function anchor(items, key) {
   const dy = obj.key === 'couch' ? 875 : v
   return [obj.x + c * u - s * dy, obj.y + s * u + c * dy, describe(obj).room]
 }
-function stand(grid, position, width) {
+export function stand(grid, position, width) {
   if (!position) return -1
   const [x, y, room] = position,
     zone = rooms.find(([name]) => name === room)
@@ -505,6 +504,8 @@ export function traffic(result) {
 // Track the source path cell of each contribution only for animated playback.
 export function buildTraffic(result, visit) {
   const { grid, routes } = result
+  const size = grid.length, cols = grid.cols ?? COLS
+  const directions = neighbors(cols)
   const field = new Float32Array(size)
   let max = 0,
     peak = -1
@@ -540,8 +541,8 @@ export function buildTraffic(result, visit) {
       }
     }
   }
-  const [x, y] = peak < 0 ? [0, 0] : point(peak)
-  const area = areaAt([x, y])
+  const [x, y] = peak < 0 ? [0, 0] : [(peak % cols) * STEP, Math.floor(peak / cols) * STEP]
+  const area = result.floor ? '户型内' : areaAt([x, y])
   return {
     field,
     max,
@@ -550,10 +551,10 @@ export function buildTraffic(result, visit) {
   }
 }
 
-export function reachable(grid, width, visit) {
-  const seen = new Uint8Array(size),
-    start = stand(grid, anchor([], 'entry'), width)
-  if (start < 0) return seen
+export function reachable(grid, width, visit, start = stand(grid, anchor([], 'entry'), width)) {
+  const seen = new Uint8Array(grid.length)
+  const directions = neighbors(grid.cols ?? COLS)
+  if (start < 0 || start >= grid.length || grid[start] < width / 2) return seen
   const queue = [start]
   seen[start] = 1
   for (let k = 0; k < queue.length; k++) {

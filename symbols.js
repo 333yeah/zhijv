@@ -25,6 +25,11 @@ for (const key of Object.keys(catalog)) {
   const [x, y] = offset(key, 0)
   paths[key] = render([{ ...nodeFor({ id: 'symbol', key, x, y, angle: 0 }), order: 'a1' }])
 }
+// A standalone table must not draw six extra chairs over independently placed seats.
+paths.table = paths.dining
+  .split('\n')
+  .filter((line) => line.startsWith('<path d="M0 0 L1800 0 L1800 900 L0 900 Z"'))
+  .join('\n')
 mkdirSync('public', { recursive: true })
 writeFileSync('public/plan.json', JSON.stringify(paths))
 console.log(initial.length, 'editable objects')

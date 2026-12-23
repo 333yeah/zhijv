@@ -5,7 +5,7 @@ import { initial, exportPlan, selectable, restorePlan } from './drawing.js'
 import { change } from './layout.js'
 import { sameLayout } from './projects.js'
 import { readProject } from './import.js'
-import { chat } from './agent.js'
+import { chat, floorIntent, planDay } from './agent.js'
 
 const sessions = new Map()
 const fresh = () => ({ list: initial, history: [], undo: [], busy: false })
@@ -136,7 +136,7 @@ export const server = createServer(async (req, res) => {
     const snapshot = s.undo.pop()
     if (snapshot) Object.assign(s, snapshot)
   } else if (path === '/reset') Object.assign(s, fresh())
-  else if (path === '/chat') {
+  else if (path === '/day' || path === '/chat' || path === '/floor-chat') {
     const text = data.text
     if (typeof text !== 'string' || !text.trim() || text.length > 500) return fail(400, '请输入 1 至 500 字')
     requests = requests.filter((t) => Date.now() - t < 60000)
@@ -152,6 +152,14 @@ export const server = createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'X-Accel-Buffering': 'no' })
     const emit = (obj) => !controller.signal.aborted && res.write(JSON.stringify(obj) + '\n')
     try {
+      if (path === '/day') {
+        emit(await planDay(text, controller.signal))
+        return
+      }
+      if (path === '/floor-chat') {
+        emit(await floorIntent(text, data.context, controller.signal))
+        return
+      }
       emit({ step: '正在理解需求' })
       const { reply } = await chat(
         s.list,

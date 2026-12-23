@@ -2,8 +2,8 @@
 import { computed, ref, onMounted } from 'vue'
 import { Search, RotateCw, X } from '@lucide/vue'
 import { catalog, offset } from './layout'
-const props = defineProps(['placing', 'angle', 'busy'])
-const emit = defineEmits(['choose', 'rotate'])
+const props = defineProps(['placing', 'angle', 'busy', 'direct'])
+const emit = defineEmits(['choose', 'rotate', 'grab'])
 const paths = ref({}),
   query = ref(''),
   group = ref('全部')
@@ -50,7 +50,9 @@ onMounted(async () => (paths.value = await (await fetch('/plan.json')).json()))
         :aria-label="'添加' + catalog[k][0]"
         :aria-pressed="placing === k"
         :disabled="busy"
-        draggable="true"
+        :draggable="!direct"
+        :style="direct ? { touchAction: 'none' } : {}"
+        @pointerdown="direct && emit('grab', $event, null, k)"
         @dragstart="start($event, k)"
         @click="emit('choose', placing === k ? '' : k)"
       >

@@ -66,7 +66,7 @@ const conflicts = computed(() =>
     </g>
     <CrowdLayer v-if="result.view === 'crowd'" :result="result" :motion="motion" />
     <template v-if="result.view === 'routes' || focus >= 0">
-      <g v-for="(r, i) in routes" :key="r.name" :style="{ color: r.color }">
+      <g v-for="(r, i) in routes" :key="r.id" :style="{ color: r.color }">
         <template v-if="r.points.length">
           <g v-if="reveal(i, routes.length) > 0" fill="none" stroke="currentColor"
             stroke-linecap="round" stroke-linejoin="round"
