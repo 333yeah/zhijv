@@ -131,3 +131,16 @@ export function frameAt(track, t) {
   if (e.action === '出门') return { label: '外出' }
   return { xy: e.to.xy, label: t >= e.ready && e.action !== '睡觉' ? e.to.name : e.action + ' · ' + e.to.name }
 }
+
+// Re-test the last confirmed routine locally. Never put names or schedules in a search query.
+export function dayCheck(routine, grid, items, plan) {
+  const { people, width, speed } = routine
+  const rooms = locations({ plan, items, grid, width })
+  const { tracks, issues } = simulateDay(people, rooms, grid, width, speed)
+  const failed = tracks.flatMap((t, i) => t.events.flatMap((e, j) => e.reason ? [i + '/' + j] : []))
+  return {
+    failed,
+    blocked: failed.length,
+    seconds: issues.reduce((sum, e) => sum + e.wait + e.delay, 0) / 10,
+  }
+}

@@ -161,7 +161,7 @@ export const server = createServer(async (req, res) => {
         return
       }
       emit({ step: '正在理解需求' })
-      const { reply } = await chat(
+      const { reply, guidance } = await chat(
         s.list,
         s.history,
         text,
@@ -177,7 +177,7 @@ export const server = createServer(async (req, res) => {
       s.history = [
         ...s.history,
         { role: 'user', content: text },
-        { role: 'assistant', content: reply },
+        { role: 'assistant', content: reply, guidance, reportId: data.simulation?.dayRank ? crypto.randomUUID() : undefined },
       ].slice(-30)
       emit({ ...view(s), log: [] })
     } catch (e) {

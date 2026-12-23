@@ -15,7 +15,7 @@ const aliases = [
   [/桌|desk/i, 'desk'],
   [/衣柜|衣橱|wardrobe|closet/i, 'wardrobe'],
   [/书柜|书架|shelf/i, 'shelf'],
-  [/电视柜|tv stand/i, 'shelf'],
+  [/电视柜|餐边柜|橱柜|sideboard|tv stand/i, 'shelf'],
   [/冰箱|fridge/i, 'fridge'],
 ]
 // Only bundled symbols are renderable. Imported names never become SVG markup.

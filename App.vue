@@ -1,5 +1,8 @@
 <script setup>
+import { recommendation as describeRun } from './optimizationReport.js'
 import FamilyDay from './FamilyDay.vue'
+import Guidance from './Guidance.vue'
+const routine = shallowRef(null)
 const family = ref(false), frame = shallowRef({dots:[]})
 import { ref, shallowRef, watch, computed, nextTick, onMounted } from 'vue'
 import {
@@ -107,6 +110,7 @@ const layout = ref({ items: [], history: [] }),
   changed = ref([]),
   busy = ref(false)
 const draft = ref(''),
+  retryText = ref(''),
   pending = ref(''),
   error = ref(''),
   steps = ref([]),
@@ -122,7 +126,7 @@ function choose(key = '') {
   placing.value = key
   angle.value = 0
   if (key) selected.value = ''
-  error.value = ''
+  retryText.value = error.value = ''
 }
 function showAssets(value) {
   assets.value = value
@@ -152,7 +156,7 @@ function openLibrary(before = false, archive = false, save = false) {
   saveMode.value = save
   archiveOnly.value = archive
   compare.value = before
-  error.value = ''
+  retryText.value = error.value = ''
   library.value = true
 }
 function score() {
@@ -270,22 +274,27 @@ function configure(patch) {
   sessionStorage.simulationSettings = JSON.stringify(settings.value)
   focus.value = -1
 }
-function showSimulation(active, details = active) {
+function showSimulation(active) {
   showAssets(false)
   picking.value = ''
   simActive.value = active
-  panel.value = details
+  panel.value = active
   selected.value = ''
   focus.value = -1
-  if (!details) scroll()
+  if (!active) scroll()
 }
 const samples = [
   [Route, '帮我改善这个家的通行体验'],
   [Activity, '模拟日常起居，生成人流热力图'],
-  [Ruler, '量一下沙发和餐桌的净距'],
+  [Ruler, '家里有老人，帮我优化一下'],
   [Sofa, '把客厅沙发向右移动 50 厘米'],
 ]
 const target = computed(() => layout.value.items.find((i) => i.id === selected.value))
+const simSidebar = ref()
+function openSettings() {
+  panel.value = true
+  nextTick(() => simSidebar.value?.openSettings())
+}
 function showChat() {
   picking.value = ''
   panel.value = false
@@ -309,10 +318,17 @@ async function request(path, data = {}, signal) {
   if (!r.ok) throw Error((await r.json()).error)
   return r
 }
+// Preserve browser-only reports across later server history refreshes without
+// ever sending private simulation results back as conversation context.
+const localReports = new Map()
+function withReports(snapshot) {
+  for (const m of snapshot.history) if (localReports.has(m.reportId)) m.content = localReports.get(m.reportId)
+  return snapshot
+}
 async function action(path, data = {}, savedSettings) {
   if (busy.value) return
   busy.value = true
-  error.value = ''
+  retryText.value = error.value = ''
   confirmReset.value = false
 
   try {
@@ -326,7 +342,7 @@ async function action(path, data = {}, savedSettings) {
     } else {
       const before = layout.value.items,
         oldSettings = settings.value
-      layout.value = await r.json()
+      layout.value = withReports(await r.json())
       sessionStorage.zhijvDrawing = JSON.stringify(layout.value.items.filter((i) => !i.fixed))
       if (path === 'reset') configure(options())
       if (savedSettings) configure(savedSettings)
@@ -374,15 +390,44 @@ async function stop() {
     cancelling.value = false
   }
 }
-async function send(text) {
+// Evaluate the whole spatially valid pool before reducing it to three proposals.
+// The server only receives a flag. The confirmed household stays in this tab.
+function evaluateDay(pool, items, schedule, signal) {
+  signal.throwIfAborted()
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./floorWorker.js', import.meta.url), { type: 'module' })
+    const end = (error, result) => {
+      signal.removeEventListener('abort', abort)
+      worker.terminate()
+      if (error) reject(error)
+      else resolve(result)
+    }
+    const abort = () => end(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+    worker.onerror = () => end(Error('全天复测中断，图纸未更改。'))
+    worker.onmessage = ({data}) => {
+      if (data.checked) {
+        steps.value.push({tool:'optimize_layout', tested:data.checked, budget:pool.alternatives.length,
+          step:'家庭全天复测 · ' + data.checked + ' / ' + pool.alternatives.length + ' 套'})
+      } else end(data.error ? Error(data.error) : null, data.result)
+    }
+    try {
+      worker.postMessage({pool, items, routine:schedule})
+    } catch (e) { end(e) }
+  })
+}
+
+async function send(text, fromComposer = false) {
   if (!text.trim() || busy.value) return
   busy.value = true
   job = { id: crypto.randomUUID(), controller: new AbortController() }
   const signal = job.controller.signal
+  const schedule = routine.value
+  let dayResponse
   pending.value = text
-  draft.value = ''
+  if (fromComposer) draft.value = ''
   steps.value = []
-  error.value = ''
+  retryText.value = error.value = ''
   changed.value = []
   scroll()
   try {
@@ -391,7 +436,7 @@ async function send(text) {
       {
         text,
         selected: selected.value,
-        simulation: settings.value,
+        simulation: { ...settings.value, dayRank: !!schedule },
         requestId: job.id,
       },
       signal,
@@ -404,16 +449,34 @@ async function send(text) {
       for (const line of lines) {
         const event = JSON.parse(line)
         if (event.error) throw Error(event.error)
-        if (event.items) {
+        if (event.pool) {
+          const {pool, local, step, tool} = event
+          steps.value.push({step, tool})
+          const run = await evaluateDay(pool, JSON.parse(JSON.stringify(layout.value.items)), schedule, signal)
+          signal.throwIfAborted()
+          const best = run.alternatives[0]
+          dayResponse = (local ? '本次使用本地模拟搜索。\n' : '') + describeRun(run)
+          steps.value.push({
+            tool, step: best ? '已按全天作息排序' : run.blocked,
+            preview: best && { settings:run.settings, items:best.items, optimization:run },
+            actions:best?.actions, clearPreview: !best,
+          })
+        } else if (event.items) {
+          if (dayResponse) {
+            const message = event.history.at(-1)
+            message.content = dayResponse
+            if (message.reportId) localReports.set(message.reportId, dayResponse)
+            if (localReports.size > 45) localReports.delete(localReports.keys().next().value)
+          }
           const proposal = steps.value.findLast((s) => s.preview || s.clearPreview)
           const trial = proposal?.preview
           const output = trial ? null : steps.value.findLast((s) => s.analysis)?.analysis
           if (output?.mode === 'simulation') {
             configure(output.settings)
-            showSimulation(true, false)
+            showSimulation(true)
           } else if (output) showSimulation(false)
           analysis.value = output?.mode === 'simulation' ? null : output || null
-          layout.value = event
+          layout.value = withReports(event)
           if (proposal) setPreview(trial || null)
           if (trial) {
             openLibrary()
@@ -436,7 +499,7 @@ async function send(text) {
     }
     if (pending.value) throw Error('连接中断，请刷新查看结果')
   } catch (e) {
-    if (!draft.value) draft.value = text
+    retryText.value = text
     error.value = signal.aborted ? '已停止，图纸未更改。' : e.message
     pending.value = ''
     steps.value = []
@@ -514,8 +577,8 @@ onMounted(() => action('state'))
       :simulation="simulation" :family="family" :frame="frame"
       :focus="focus"
       :motion="motion"
-      @configure="configure"
-      @panel="panel = true"
+      @configure="panel = true; configure($event)"
+      @panel="openSettings"
       @play="motion = true"
       :selected="selected"
       :changed="changed"
@@ -537,7 +600,9 @@ onMounted(() => action('state'))
         <small v-else>{{ metrics.quality.warnings }} 处使用受限</small>
       </div>
       <div class="error" v-if="error && !library">
-        {{ error }}<button @click="error = ''"><X /></button>
+        <span>{{ error }}</span>
+        <button v-if="retryText && !draft" class="retry-edit" @click="draft = retryText; error = retryText = ''; showChat()">重新编辑</button>
+        <button aria-label="关闭提示" @click="error = retryText = ''"><X /></button>
       </div>
       <Furniture
         v-if="assets && !simulation"
@@ -549,15 +614,18 @@ onMounted(() => action('state'))
       />
 
       <KeepAlive>
-        <FamilyDay v-if="family && simulation" :items="layout.items" :grid="grid" :width="settings.width" :speed="settings.speed" @frame="frame=$event" @close="family=false" />
+        <FamilyDay v-if="family && simulation" :items="layout.items" :grid="grid" :width="settings.width" :speed="settings.speed" @frame="frame=$event" @routine="routine=$event" @close="family=false" />
       </KeepAlive>
-      <nav v-if="simulation && !family" class="side-tabs">
-        <button @click="family=true; picking=''">家庭的一天</button>
-        <button :aria-pressed="panel" @click="panel = true"><Activity />模拟分析</button>
-        <button :aria-pressed="!panel" @click="showChat"><MessageSquare />布局助手</button>
-      </nav>
+      <div v-if="simulation && !family && !panel" class="heading">
+        <button aria-label="返回模拟概览" @click="panel = true"><ArrowLeft /></button>布局助手
+      </div>
       <SimulationPanel
+        ref="simSidebar"
         v-if="simulation && panel && !family"
+        :routine="routine"
+        :busy="busy"
+        @family="family = true; picking = ''"
+        @optimize="showChat(); send(samples[0][1])"
         :result="simulation"
         :compare="!!layout.previous && !busy"
         @compare="openLibrary(true)"
@@ -610,6 +678,7 @@ onMounted(() => action('state'))
               </template>
               <span v-else>{{ m.content }}</span>
             </div>
+            <Guidance v-if="m.guidance" :info="m.guidance" />
           </template>
           <template v-if="pending">
             <div class="user">
@@ -629,7 +698,7 @@ onMounted(() => action('state'))
             <div class="thinking"><LoaderCircle class="spin" />{{ steps.at(-1)?.step || '连接中' }}</div>
           </template>
           <section v-if="recommendation && !busy" class="suggestion" aria-label="推荐方案">
-            <strong>推荐方案</strong> <small>尚未应用</small>
+            <strong>推荐方案</strong> <small>{{preview.optimization.day ? '已按全天作息排序 · ' : ''}}尚未应用</small>
             <div v-for="move in recommendation.moves" :key="move.id">
               <span>{{ move.name }}</span><b>{{ move.distance }}</b>
             </div>
@@ -655,13 +724,13 @@ onMounted(() => action('state'))
               v-model="draft"
               rows="2"
               maxlength="500"
-              placeholder="描述你的想法…"
+              :placeholder="routine ? '描述需求，优化时将按全天作息排序…' : '描述你的想法…'"
               aria-label="输入布局需求"
               @keydown.enter.exact="
                 (e) => {
                   if (!e.isComposing) {
                     e.preventDefault()
-                    send(draft)
+                    send(draft, true)
                   }
                 }
               "
@@ -686,7 +755,7 @@ onMounted(() => action('state'))
                 class="primary"
                 :disabled="busy || !draft.trim()"
                 title="发送"
-                @click="send(draft)"
+                @click="send(draft, true)"
               >
                 <Send />
               </button>

@@ -1,4 +1,6 @@
 <script setup>
+import DayResult from './DayResult.vue'
+import Guidance from './Guidance.vue'
 import {savedFloors,savedFloorsKey,restoreFloor} from './floorProjects'
 import ChoiceMenu from './ChoiceMenu.vue'
 import { ref, computed, onMounted } from 'vue'
@@ -342,7 +344,7 @@ function pick(side, id) {
     @cancel.prevent="emit('close')"
   >
       <div class="library-top">
-        <h3 id="library-title" v-if="run"><WandSparkles />通行优化</h3>
+        <h3 id="library-title" v-if="run"><WandSparkles />{{ run.guidance ? "布局建议" : "通行优化" }}</h3>
         <h3 id="library-title" v-else>
           {{ compare ? '修改前后对比' : preview ? 'AI 候选方案' : saveMode ? '保存当前方案' : '方案库' }}
         </h3>
@@ -366,12 +368,15 @@ function pick(side, id) {
           >
             <span>{{ p.name }}</span><strong>{{ p.stats.score }} <small>分</small></strong>
             <small
-              >移动 {{ p.actions.length }} 件 ·
+              ><template v-if="p.day">等待 {{ p.day.seconds }} 秒 · </template><template v-else>移动 {{ p.actions.length }} 件 · </template>
               <span style="white-space: nowrap">{{ p.moveMm / 10 }} cm</span></small
             >
           </button>
         </div>
-        <div v-if="selectedTrial" class="rationale">
+        <Guidance v-if="run.guidance && selectedTrial" :info="run.guidance"
+          :before="current.id === 'now' ? a : null" :after="other?.trial ? b : null"
+          :facts="selectedTrial.facts" :changes="selectedTrial.changes" />
+        <div v-else-if="selectedTrial" class="rationale">
           <b>{{ selectedTrial.name }}</b> {{ selectedTrial.reason }}。<template
             v-if="selectedTrial.id === 'preview' && higher"
             >与 {{ higher.stats.score }} 分方案相比，少移动
@@ -381,6 +386,7 @@ function pick(side, id) {
             >仍有 {{ selectedTrial.stats.total - selectedTrial.stats.trips }} 次行程受阻。</span
           >
         </div>
+        <DayResult :run="run" :row="selectedTrial" />
       </template>
       <form v-if="saveMode" @submit.prevent="save(false)">
         <label
@@ -644,7 +650,7 @@ function pick(side, id) {
           <p>
             限定原房间内移动，每件最多 {{ run.limits.maxMoveMm }} mm，每套最多
             {{ run.limits.maxItems }}
-            件。优先恢复重点路线，再比较各档可达行程、重点路线长度、通行余量、质量分和移动成本。只展示复测有改善的方案。
+            件。{{ run.day ? "对以下空间筛选结果再按家庭全天作息排序。" : "" }}优先恢复重点路线，再比较各档可达行程、重点路线长度、通行余量、质量分和移动成本。只展示复测有改善的方案。
           </p>
         </details>
         </template>

@@ -8,7 +8,7 @@ import { locations, assignRooms, simulateDay, frameAt } from './family'
 import { draftDay } from './dayDraft'
 import { example, parseDay, demo, activities, checkDay } from './daySchedule'
 const props = defineProps(['items', 'grid', 'width', 'speed', 'plan'])
-const emit = defineEmits(['close', 'frame'])
+const emit = defineEmits(['close', 'frame', 'routine'])
 const text = ref(''),
   people = ref([]),
   error = ref(''),
@@ -94,7 +94,8 @@ watch([frame, heat, overview], ([rows, result, isMap]) => {
         }),
   })
 })
-function edit() {
+function edit(clear = true) {
+  if (clear) emit('routine', null)
   pause()
   report.value = null
   error.value = ''
@@ -102,7 +103,7 @@ function edit() {
     if (scroll.value) scroll.value.scrollTop = 0
   })
 }
-watch([() => props.grid, () => props.width, () => props.speed], edit)
+watch([() => props.grid, () => props.width, () => props.speed], () => edit(false))
 function review(draft) {
   people.value = assignRooms(checkDay(draft.people), rooms.value)
   notes.value = draft.notes || []
@@ -161,6 +162,7 @@ function change(p, e, action) {
   if (['出门', '回家'].includes(action)) e.minutes = 0
 }
 function describeAgain() {
+  text.value = ''
   people.value = []
   edit()
 }
@@ -175,6 +177,7 @@ function run() {
   try {
     for (const p of people.value) p.events.sort((a, b) => a.time.localeCompare(b.time))
     report.value = simulateDay(people.value, rooms.value, props.grid, props.width, props.speed)
+    emit('routine', {people:JSON.parse(JSON.stringify(people.value)),width:props.width,speed:props.speed})
     scroll.value.scrollTop = 0
     now.value = Math.min(...report.value.tracks.map((t) => t.events[0].t))
     rate.value = 5

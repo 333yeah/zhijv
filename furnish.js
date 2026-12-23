@@ -1,7 +1,15 @@
-import { envelope, overlap, rect } from './geometry.js'
+import { envelope, overlap, rect, clearance } from './geometry.js'
 import { placeRectangle } from './customPlan.js'
 import { externalGrid } from './external.js'
-import { simulateFloor, floorStats, floorTrips } from './floorSimulation.js'
+import { focusGain } from './guidance.js'
+import {
+  simulateFloor,
+  floorStats,
+  floorTrips,
+  optimizeFloor,
+  preserves,
+  associations,
+} from './floorSimulation.js'
 import { validateIntent } from './floorIntent.js'
 
 export function standardItems(plan) {
@@ -141,6 +149,7 @@ function slots(plan, group, anchors) {
         const [width, depth] = angle % 180 ? [p.depth, p.width] : [p.width, p.depth]
         return {
           name: p.name,
+          sourceId: p.sourceId,
           wall: p.wall,
           angle,
           width,
@@ -203,6 +212,10 @@ function slots(plan, group, anchors) {
             .slice(1, 1 + group.seats.length)
             .map((p) => [p.y - t, r - p.x - p.width, b - p.y - p.depth, p.x - l][p.angle / 90])
           const chairPenalty = clearances.reduce((s, n) => s + Math.max(0, 350 - n) * 3, 0)
+          // Prefer access from both long sides of a double bed over a corner.
+          const sideGap = turn % 2 ? Math.min(y - t, b - y) : Math.min(x - l, r - x)
+          const bedPenalty =
+            bed.test(item.name) && item.width >= 1500 ? Math.max(0, 500 + item.width / 2 - sideGap) : 0
           options.push({
             wall,
             pieces,
@@ -213,7 +226,11 @@ function slots(plan, group, anchors) {
             room: item.room,
             name: item.name,
             tightSeats: clearances.filter((n) => n < 300).length,
-            cost: chairPenalty + Math.min(along, span - along) * 0.07 + (group.tv.length ? deep * 0.7 : 0),
+            cost:
+              chairPenalty +
+              bedPenalty +
+              Math.min(along, span - along) * 0.07 +
+              (group.tv.length ? deep * 0.7 : 0),
           })
         }
       }
@@ -255,11 +272,141 @@ function describe(chosen, plan) {
     .join(' · ')
 }
 
-export function furnish(plan, settings, intent, report = () => {}) {
-  const { items } = validateIntent(intent, plan)
-  return searchGroups(plan, settings, items, report)
+class NoPlacement extends Error {}
+
+const wholeHome = /全屋|全房|整套|整个家|整屋|所有房间/
+const bed = /^(?!.*沙发).*床(?!头|边)|\bbed\b/i
+
+// Only substitute a local inventory when every part of the brief is understood.
+// Sizes, named rooms, extra items, negations and other constraints stay with the model.
+export function basicHomeItems(plan, request) {
+  if (plan.furniture.length || !wholeHome.test(request)) return
+  const rest = request
+    .replace(/[，。,.！!、\s]/g, '')
+    .replace(/(?:一|两|二|[12])个?人(?:居住|住)?|情侣|夫妻|两口之家/g, '')
+    .replace(/全屋|整屋|整个家|整套|全房|所有房间|布置|设计|摆放|安排|布局|规划|家具|一下|帮我|请/g, '')
+    .replace(/(?:需要|想要|希望有|要有|要|带|有|放)?(?:一张)?(?:双人|大)?床/, '')
+  if (rest || !/布置|设计|摆放|安排|布局|规划/.test(request)) return
+  const items = standardItems(plan)
+  const main = items.find((i) => bed.test(i.name) && i.width >= 1500)
+  if (!main || !items.some((i) => i.name === '沙发') || items.length > 12) return
+  main.name = '双人床'
+  return items
 }
-function searchGroups(plan, settings, items, report) {
+
+// AI suggestions are not all hard requirements. Never relax a directly supplied
+// item list, a named accessory, an explicit wall, or an existing furnishing.
+function* inventories(plan, items, request) {
+  const basic = basicHomeItems(plan, request)
+  const complete =
+    !basic ||
+    (items.some((i) => bed.test(i.name) && i.width >= 1500 && i.depth >= 1900) &&
+      items.some((i) => /衣柜|衣橱|wardrobe/i.test(i.name)) &&
+      items.some((i) => /沙发|sofa/i.test(i.name)) &&
+      items.some((i) => /餐桌|饭桌|dining table/i.test(i.name)) &&
+      items.filter((i) => /餐椅|dining chair/i.test(i.name)).length >= 2)
+  if (complete) yield { items }
+  if (!wholeHome.test(request) || /不得省|不能少|必须全部|全部保留|一件不|一件也不/.test(request)) return
+  if (complete) {
+    const optional = [
+      [/电视|影音|观影|TV/i, /^(?:电视柜|电视机柜|TV stand)$/i],
+      [/茶几|咖啡桌|coffee table/i, /^(?:茶几|咖啡桌|coffee table)$/i],
+      [/餐边|收纳|sideboard/i, /^(?:餐边柜|sideboard)$/i],
+      [/床头|床边柜|nightstand/i, /^(?:床头柜|nightstand)$/i],
+    ].filter(([mentioned]) => !mentioned.test(request))
+    const removed = new Set()
+    for (const [, pattern] of optional) {
+      const extras = items.filter((i) => pattern.test(i.name) && i.wall === 'any')
+      if (!extras.length) continue
+      for (const i of extras) removed.add(i)
+      const next = items.filter((i) => !removed.has(i))
+      if (!next.length) break
+      const names = [...new Set([...removed].map((i) => i.name))].join('、')
+      yield { items: next, tradeoff: '为留出活动空间，暂未摆放 AI 选配的' + names + '。' }
+    }
+  }
+  if (basic && JSON.stringify(basic) !== JSON.stringify(items))
+    yield { items: basic, fallback: true, tradeoff: '已改用基础家具组合，保留双人床、衣柜、沙发和餐桌椅。' }
+}
+
+export function furnish(plan, settings, intent, report = () => {}, ranking, request = '') {
+  const { items } = validateIntent(intent, plan)
+  let tested = 0,
+    failure,
+    rejected,
+    best
+  for (const proposal of inventories(plan, items, request)) {
+    // A basic kit replaces many pieces. Use it only when no layout worked.
+    if (proposal.fallback && best) break
+    try {
+      const run = searchGroups(
+        plan,
+        settings,
+        proposal.items,
+        () => report(++tested, proposal.tradeoff),
+        ranking,
+      )
+      if (!run.alternatives.length) {
+        rejected = run
+        continue
+      }
+      if (proposal.tradeoff) run.tradeoff = proposal.tradeoff
+      const candidate = run.alternatives[0]
+      const previous = best?.alternatives[0]
+      // Keep the fuller set on ties, and never trade worse daily results for fewer warnings.
+      if (
+        !previous ||
+        (ranking?.compare(candidate, previous) || candidate.stats.warnings - previous.stats.warnings) < 0
+      )
+        best = run
+      if (!best.alternatives[0].stats.warnings) break
+    } catch (error) {
+      if (!(error instanceof NoPlacement)) throw error
+      failure = error
+    }
+  }
+  if (best || rejected) return { ...(best || rejected), tested }
+  throw failure
+}
+// Keep identities and order across a rearrangement, even for identical chairs.
+function arrange(plan, chosen, source) {
+  const pieces = chosen.flatMap((o) => o.pieces)
+  const next = pieces.reduce((p, o) => placeRectangle(p, o), plan)
+  if (!source) return { next }
+  const replacements = new Map(
+    pieces.map((piece, i) => {
+      const id = piece.sourceId
+      return [id, { ...next.furniture[plan.furniture.length + i], id }]
+    }),
+  )
+  const changed = []
+  next.furniture = source.furniture.map((f) => {
+    const placed = replacements.get(f.id)
+    if (!placed) return f
+    const [x, y, u, v] = envelope(placed.parts)
+    const [a, b, c, d] = envelope(f.parts)
+    if (x !== a || y !== b || u !== c || v !== d || (f.angle != null && f.angle !== placed.angle))
+      changed.push(f.id)
+    return placed
+  })
+  // Swapping identical seats or shifting an item by a few mm is not a new layout.
+  const matches = source.furniture.slice()
+  const same = next.furniture.every((f) => {
+    const bounds = envelope(f.parts)
+    const i = matches.findIndex(
+      (old) =>
+        old.name === f.name &&
+        (old.angle == null || f.angle === old.angle) &&
+        envelope(old.parts).every((n, k) => Math.abs(n - bounds[k]) < 100),
+    )
+    if (i < 0) return false
+    matches.splice(i, 1)
+    return true
+  })
+  return { next, changed, same }
+}
+
+function searchGroups(plan, settings, items, report, ranking, source, accept) {
   const trips = floorTrips(plan, settings.from, settings.to)
   if (!trips.sets[settings.scene]?.length) throw Error('请先选择有可用路线的场景，或指定两个通行点。')
   const scenes = [...new Set([settings.scene, 'daily', 'night', 'party'])].filter((k) => trips.sets[k].length)
@@ -288,7 +435,7 @@ function searchGroups(plan, settings, items, report) {
         }, 0)
       }
       if (!options.length)
-        throw Error(
+        throw new NoPlacement(
           plan.rooms[group.item.room].name +
             '的「' +
             group.item.name +
@@ -299,7 +446,8 @@ function searchGroups(plan, settings, items, report) {
     .sort((a, b) => a.length - b.length)
   const results = [],
     seen = new Set()
-  let tested = 0
+  let tested = 0,
+    unchanged = false
   // Bounded backtracking avoids committing to a corner that blocks a later group.
   for (let round = 0; round < 24 && tested < 14; round++) {
     const chosen = []
@@ -335,7 +483,11 @@ function searchGroups(plan, settings, items, report) {
     const key = JSON.stringify(chosen.map((o) => o.polygons))
     if (seen.has(key)) continue
     seen.add(key)
-    const next = chosen.flatMap((o) => o.pieces).reduce((p, o) => placeRectangle(p, o), plan)
+    const { next, changed, same } = arrange(plan, chosen, source)
+    if (same) {
+      unchanged = true
+      continue
+    }
     report(++tested)
     const measured = measure(next)
     const lost = []
@@ -359,24 +511,33 @@ function searchGroups(plan, settings, items, report) {
       continue
     }
     const stats = floorStats(measured[0])
+    if (accept && !accept(measured, stats)) continue
     const cost =
       measured.reduce(
         (n, s, i) => n + (i === 0 ? 2 : 1) * (s.quality.warnings * 50 - s.quality.score + s.meters / 10),
         0,
       ) +
       chosen.reduce((n, o) => n + o.cost, 0) / 100
-    results.push({
+    const row = {
       plan: next,
       stats,
       cost,
       moves: [],
+      changed,
       chosen,
       tightSeats: chosen.reduce((n, o) => n + o.tightSeats, 0),
       summary: describe(chosen, plan),
-    })
+    }
+    if (!ranking || ranking.accept(row, measured[0].grid)) results.push(row)
   }
-  if (!results.length) throw Error('未找到能放下全部组合又不阻断路线的方案。请减少家具或调整尺寸。')
-  const unique = [results.sort((a, b) => a.cost - b.cost)[0]]
+  if (!results.length && (accept || ranking?.summary.rejected))
+    return { original, tested, items, scenes, alternatives: [] }
+  if (!results.length) {
+    if (unchanged) throw new NoPlacement('未找到与当前摆法明显不同、又能保持通行的方案。已保留原图。')
+    const reason = tested ? '试摆后有原本能走通的路线受阻' : '家具之间或与门洞发生冲突'
+    throw new NoPlacement(reason + '，未找到保留全部指定家具的摆法。原图未改动。')
+  }
+  const unique = [results.sort((a, b) => ranking?.compare(a, b) || a.cost - b.cost)[0]]
   // Prefer a different use of the living area over another small tweak to a bedroom.
   function separation(a, b) {
     return a.chosen.reduce((value, o, i) => {
@@ -394,20 +555,18 @@ function searchGroups(plan, settings, items, report) {
     )
     if (!eligible.length) break
     const diversity = (row) => Math.min(...unique.map((other) => separation(row, other)))
-    unique.push(eligible.sort((a, b) => diversity(b) - diversity(a) || a.cost - b.cost)[0])
+    unique.push(
+      eligible.sort((a, b) => ranking?.compare(a, b) || diversity(b) - diversity(a) || a.cost - b.cost)[0],
+    )
   }
   return { original, tested, items, scenes, alternatives: unique.map(({ chosen, ...row }) => row) }
 }
 
 // Reconstruct dimensions in local coordinates for old rectangular drawings.
-export function regroup(plan, settings, limits, report = () => {}) {
+function movableItems(plan) {
   const items = []
-  const keep = []
   for (const f of plan.furniture) {
-    if (f.fixed) {
-      keep.push(f)
-      continue
-    }
+    if (f.fixed) continue
     const [x, y, u, v] = envelope(f.parts)
     const cx = (x + u) / 2,
       cy = (y + v) / 2
@@ -419,27 +578,37 @@ export function regroup(plan, settings, limits, report = () => {}) {
       !rooms.length ||
       /卫生间|洗手间|厕所|走廊|过道|卫浴|bathroom|toilet|corridor/i.test(plan.rooms[rooms[0].i].name)
     ) {
-      keep.push(f)
       continue
     }
     let width = u - x,
       depth = v - y
     const portrait = /床(?!头)|bed(?!side)/i.test(f.name)
     if (f.angle != null ? f.angle % 180 : width > depth === portrait) [width, depth] = [depth, width]
-    items.push({ name: f.name, width, depth, wall: 'any', room: rooms[0].i })
+    items.push({ name: f.name, width, depth, wall: 'any', room: rooms[0].i, sourceId: f.id })
   }
+  return items
+}
+
+function withoutItems(plan, items) {
+  const ids = new Set(items.map((i) => i.sourceId))
+  return { ...plan, furniture: plan.furniture.filter((f) => !ids.has(f.id)) }
+}
+
+export function regroup(plan, settings, limits, report = () => {}, ranking) {
+  const items = movableItems(plan)
   if (!items.length || items.length > 24) throw Error('请确认房间标注，重排支持 1–24 件活动家具。')
-  const empty = { ...plan, furniture: keep }
+  const empty = withoutItems(plan, items)
   let run
   try {
-    run = searchGroups(empty, settings, items, report)
+    run = searchGroups(empty, settings, items, report, ranking, plan)
   } catch (e) {
+    if (!(e instanceof NoPlacement)) throw e
     const tv = items.find((o) => /电视柜|电视机柜|tv stand/i.test(o.name))
     const bed = items.find((o) => /床(?!头)|bed(?!side)/i.test(o.name))
     if (!tv || !bed || bed.room === tv.room) throw e
     tv.room = bed.room
     tv.bedroomTV = true
-    run = searchGroups(empty, settings, items, report)
+    run = searchGroups(empty, settings, items, report, ranking, plan)
     run.tradeoff =
       '客餐厅未找到可通行的整套摆法。此预览将' +
       tv.name +
@@ -448,4 +617,107 @@ export function regroup(plan, settings, limits, report = () => {}) {
       '，其余家具留在原房间。'
   }
   return { ...run, regroup: true, original: floorStats(simulateFloor(plan, settings)) }
+}
+
+// Diagnose against the original route endpoints, before temporarily lifting a group.
+// The bedside table can be far from its bed after a drag, so group by room and role.
+function affectedGroups(plan, items, base) {
+  const points = base.routes.filter((r) => r.reason).flatMap((r) => r.ends)
+  const furniture = new Map(plan.furniture.map((f) => [f.id, f]))
+  const parts = (i) => furniture.get(i.sourceId).parts
+  const affected = []
+  let detached = false
+  for (const group of groupsFor(items)) {
+    const { item, seats, night, coffee, tv } = group
+    const members = [item, ...seats, ...night, ...coffee, ...tv]
+    const blocks = members.some((i) => {
+      const [l, t, r, b] = envelope(parts(i))
+      return points.some(
+        ([x, y]) => Math.hypot(Math.max(l - x, 0, x - r), Math.max(t - y, 0, y - b)) < base.width / 2,
+      )
+    })
+    // These are conservative layout preferences, not clearance requirements.
+    const apart = (list, distance) => list.some((i) => clearance(parts(i), parts(item)).mm > distance)
+    const separated = apart(night, 350) || apart(seats, 500) || apart(coffee, 900)
+    if (separated) detached = true
+    if (separated || (blocks && members.length > 1)) affected.push(...members)
+  }
+  return { affected, detached }
+}
+
+// Rectangular custom plans support rebuilding groups. OpenCalque and commands
+// with movement limits only use translations, which preserve the original shapes.
+export function optimizeLayout(plan, settings, limits = {}, report = () => {}, ranking) {
+  const local = () => optimizeFloor(plan, settings, limits, report, ranking)
+  if (
+    limits.lockedIds?.length ||
+    limits.onlyIds?.length ||
+    limits.maxMoveMm != null ||
+    limits.maxItems != null
+  )
+    return local()
+  const items = movableItems(plan)
+  if (!items.length) return local()
+  const grid = externalGrid(plan)
+  const base = simulateFloor(plan, settings, grid)
+  if (!base.routes.length) return local()
+  const original = floorStats(base)
+  const { affected, detached } = affectedGroups(plan, items, base)
+  const checks = new Map([[settings.scene, base]])
+  function better(measured, stats) {
+    if (stats.score < original.score || stats.warnings > original.warnings) return false
+    if (limits.focus != null && !focusGain(base, measured[0], limits.focus)) return false
+    if (
+      !detached &&
+      stats.all <= original.all &&
+      stats.warnings >= original.warnings &&
+      stats.score <= original.score &&
+      stats.meters >= original.meters &&
+      limits.focus == null
+    )
+      return false
+    return measured.every((after) => {
+      if (!checks.has(after.scene))
+        checks.set(after.scene, simulateFloor(plan, { ...settings, scene: after.scene }, grid))
+      return preserves(checks.get(after.scene), after)
+    })
+  }
+  let tested = 0
+  function tryGroup(target) {
+    if (!target.length || target.length > 24) return
+    try {
+      const run = searchGroups(
+        withoutItems(plan, target),
+        settings,
+        target,
+        () => report(++tested),
+        ranking,
+        plan,
+        better,
+      )
+      if (run.alternatives.length) return { ...run, tested, original, regroup: true, automatic: true }
+    } catch (e) {
+      if (!(e instanceof NoPlacement)) throw e
+    }
+  }
+  const repair = tryGroup(affected)
+  if (repair) return repair
+  const linked = new Set(associations(plan).flat())
+  const canSlide = plan.furniture.some((f) => !f.fixed && !linked.has(f))
+  const small = canSlide
+    ? optimizeFloor(plan, settings, limits, () => report(++tested), ranking)
+    : { original, alternatives: [] }
+  if (small.alternatives.length) return { ...small, tested }
+  if (
+    items.length !== affected.length &&
+    (detached || original.warnings || base.profiles.some((p) => p.passed < p.routes.length))
+  ) {
+    const wider = tryGroup(items)
+    if (wider) return wider
+  }
+  return {
+    ...small,
+    tested,
+    blocked: '已复测 ' + tested + ' 套，未找到能改善通行且不增加使用限制的摆法。已保留原图。',
+  }
 }

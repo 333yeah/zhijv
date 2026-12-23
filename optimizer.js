@@ -1,9 +1,12 @@
+import { focusGain } from './guidance.js'
 // All proposals use offsets from the original drawing. Never carry a rounded
 // position or an altered simulation setting from one trial to another.
 import { change, describe, inspect, objects } from './layout.js'
 import { selectable } from './drawing.js'
 import { usageZones } from './spatial.js'
-import { compareRoutes, walkLabel } from './comparison.js'
+import { compareRoutes } from './comparison.js'
+import { distinctive } from './optimizationReport.js'
+export { recommendation } from './optimizationReport.js'
 import { simulate, options, scenarios, solveRoutes, areaAt } from './simulation.js'
 
 export function constraints(list, input = {}) {
@@ -256,12 +259,6 @@ function improvement(stats, original) {
     (stats.score > original.score && stats.meters < original.meters)
   )
 }
-function distinctive(a, b) {
-  return (
-    a.actions.length !== b.actions.length ||
-    a.actions.some((m) => !b.actions.some((n) => n.id === m.id && Math.hypot(m.dx - n.dx, m.dy - n.dy) < 100))
-  )
-}
 function explain(original, stats) {
   const gains = []
   if (stats.trips > original.trips) gains.push('当前场景多通过 ' + (stats.trips - original.trips) + ' 次行程')
@@ -376,6 +373,7 @@ export function optimize(list, input = {}, limits = {}, progress = () => {}) {
       const result = simulate(items, settings)
       tested++
       progress({ step: title + ' · 已模拟 ' + tested + ' 套', tested, budget: 19, title })
+      if (limits.guided && !focusGain(base, result, settings.priority)) continue
       if (preserves(base, result)) {
         baseline ??= scenariosFor(selectable(list), base)
         const checks = crossCheck(baseline, scenariosFor(items, result), settings)
@@ -386,6 +384,9 @@ export function optimize(list, input = {}, limits = {}, progress = () => {}) {
             items,
             checks,
             facts: improvements(base, result),
+            ...(limits.target ? { meetsTarget: result.routes[settings.priority].gap?.mm >= limits.target &&
+              result.routes[settings.priority].gap?.pair.join() === base.routes[settings.priority].gap?.pair.join() &&
+              result.routes[settings.priority].gap?.ids.join() === base.routes[settings.priority].gap?.ids.join() } : {}),
             stats: metrics(result),
             remaining: result.routes.filter((t) => t.reason).map((t) => t.name + ' · ' + t.reason),
             issues: result.issues,
@@ -393,7 +394,7 @@ export function optimize(list, input = {}, limits = {}, progress = () => {}) {
       }
       if (tested - before >= budget) break
     }
-    valid.sort(compare)
+    valid.sort((a,b) => (limits.target && Number(b.meetsTarget) - Number(a.meetsTarget)) || compare(a,b))
     const best = valid.find((row) => improvement(row.stats, original))?.stats || original
     const round = { title, count: tested - before, score: best.score, trips: best.trips }
     if (!round.count) return
@@ -431,7 +432,7 @@ export function optimize(list, input = {}, limits = {}, progress = () => {}) {
     }
   }
   evaluate('优选微调', refined, 6)
-  const better = valid.filter((row) => improvement(row.stats, original))
+  const better = valid.filter((row) => limits.guided || improvement(row.stats, original))
   const shortlist = []
   // Offer a smaller intervention alongside the strongest combined proposal.
   const simple = better.slice().sort((a, b) => a.actions.length - b.actions.length || compare(a, b))[0]
@@ -441,7 +442,7 @@ export function optimize(list, input = {}, limits = {}, progress = () => {}) {
     shortlist.push(row)
     if (shortlist.length === 3) break
   }
-  const alternatives = shortlist.map((row, i) => ({
+  const alternatives = (limits.dayRank ? better : shortlist).map((row, i) => ({
     ...row,
     name: i === 0 ? '推荐方案' : '备选 ' + i,
     moveMm: travel(row.actions),
@@ -471,82 +472,4 @@ export function optimize(list, input = {}, limits = {}, progress = () => {}) {
     alternatives,
     limits: { lockedIds, onlyIds, maxMoveMm, maxItems },
   }
-}
-
-export function recommendation(run) {
-  const { settings, original, notes, tested, alternatives } = run
-  const best = alternatives[0]
-  const lines = [
-    '已检查' +
-      scenarios[settings.scene].name +
-      '和各档通行宽度。' +
-      (notes.length ? notes.slice(0, 3).join('，') + '。' : ''),
-  ]
-  if (run.blocked) return lines.concat(run.blocked).join('\n')
-  if (!tested)
-    return lines.concat('本次未找到与目标路线相关且符合限制的试摆位置，建议保留当前布局。').join('\n')
-  if (run.rejected)
-    lines.push(
-      '跨场景复测排除 ' +
-        run.rejected +
-        ' 套新增受阻路线或共同可达行程绕行超过 ' +
-        run.detourLimit +
-        '% 的方案。',
-    )
-  if (!best)
-    return lines
-      .concat('复测 ' + tested + ' 套后，未找到满足约束且有改善的方案，建议保留当前布局。')
-      .join('\n')
-  lines.push(
-    '复测 ' + tested + ' 套，保留 ' + alternatives.length + ' 套。推荐将' + best.changes.join('，') + '。',
-  )
-  lines.push(
-    settings.width / 10 +
-      ' cm 档评分 ' +
-      original.score +
-      ' → ' +
-      best.stats.score +
-      ' 分，可达行程 ' +
-      original.trips +
-      ' → ' +
-      best.stats.trips +
-      ' 次（共 ' +
-      original.total +
-      ' 次）。' +
-      best.reason +
-      '。',
-  )
-  const active = best.checks.find((c) => c.scene === settings.scene && c.width === settings.width)
-  lines.push(walkLabel(active) + '。日常、夜间和聚餐各档均未新增受阻路线。')
-  if (active.priority) {
-    const p = active.priority
-    lines.push(
-      '重点路线 ' +
-        p.name +
-        '，' +
-        (p.before == null ? '受阻' : p.before + ' m') +
-        ' → ' +
-        (p.after == null ? '受阻' : p.after + ' m') +
-        '，单条绕行上限 ' +
-        settings.maxDetour +
-        '%。',
-    )
-  }
-  if (best.remaining.length) lines.push('当前宽度仍受阻的路线有 ' + best.remaining.join('、') + '。')
-  if (best.facts.length) lines.push(best.facts.slice(0, 2).join('，') + '。')
-  const higher = alternatives.find((a) => a.stats.score > best.stats.score)
-  if (higher && higher.actions.length > best.actions.length)
-    lines.push(
-      '与 ' +
-        higher.stats.score +
-        ' 分的备选相比，推荐方案少移动 ' +
-        (higher.actions.length - best.actions.length) +
-        ' 件家具。',
-    )
-  const wide = best.stats.pressure.at(-1)
-  if (wide.width !== settings.width && wide.passed < wide.total)
-    lines.push(wide.width / 10 + ' cm 档仍有 ' + (wide.total - wide.passed) + ' 条路线受阻。')
-  if (best.issues.length) lines.push('仍有冲突，' + best.issues.join('、') + '。')
-  lines.push('图纸未更改，请对比后确认应用。')
-  return lines.join('\n')
 }

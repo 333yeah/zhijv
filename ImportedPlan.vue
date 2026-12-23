@@ -1,5 +1,9 @@
 <script setup>
+import SimulationPanel from './SimulationPanel.vue'
+import DayResult from './DayResult.vue'
 import FamilyDay from './FamilyDay.vue'
+import Guidance from './Guidance.vue'
+import { goals, goalFor, routeFacts } from './guidance'
 const family = ref(false), dayFrame = shallowRef({dots:[]})
 import { useFloorDrag } from './floorDrag'
 import Furniture from './Furniture.vue'
@@ -7,20 +11,25 @@ import { catalog } from './layout'
 import { floorSymbol } from './floorSymbols'
 import ChoiceMenu from './ChoiceMenu.vue'
 import { computed, ref, shallowRef, watch, onMounted, onUnmounted, toRaw } from 'vue'
-import { Route, Send, RotateCcw } from '@lucide/vue'
+import { Route, Send, RotateCcw, X } from '@lucide/vue'
 import { externalGrid } from './external'
 import { envelope } from './geometry'
 import { updatedDocument, placeRectangle } from './customPlan'
 import { modes, scenarios, traffic } from './simulation'
 import { crowd } from './crowd'
 import { centerOf, floorTrips, simulateFloor, floorMove, floorStats } from './floorSimulation'
-import { standardItems, roomBounds } from './furnish'
+import { basicHomeItems, standardItems, roomBounds } from './furnish'
 import { validateIntent } from './floorIntent'
 import FamilyLayer from './FamilyLayer.vue'
 import FlowLayer from './FlowLayer.vue'
 const props = defineProps(['source', 'state'])
 const simulating = defineModel('simulating')
 const { state } = props
+const guidance = shallowRef(state.guidance || null)
+const routine = shallowRef(state.routine || null)
+const baseline = computed(() => guidance.value && simulateFloor(original.value, {
+  ...settings.value,scene:guidance.value.scene,width:guidance.value.width
+}))
 const original = shallowRef(state.plan || toRaw(props.source.plan))
 const emit = defineEmits(['changed'])
 watch(
@@ -92,10 +101,19 @@ const error = ref('')
 const note = ref('')
 const busy = ref(false)
 const query = ref(state.query || '')
+const retryText = ref('')
+function submitOnEnter(event) {
+  if (event.isComposing) return
+  event.preventDefault()
+  ask()
+}
 const trial = shallowRef(state.trial || null)
 const index = ref(state.index || 0)
 const candidate = computed(() => trial.value?.alternatives[index.value])
 const plan = computed(() => candidate.value?.plan || original.value)
+const movedIds = computed(() => candidate.value?.changed || [])
+const movedNames = computed(() => [...new Set(plan.value.furniture
+  .filter(f => movedIds.value.includes(f.id)).map(f => f.name))].join('、'))
 const first = plan.value.rooms[0],
   second = plan.value.rooms[1]
 const point = (r) => [r.x, r.y]
@@ -107,6 +125,8 @@ const settings = ref(
     speed: 1,
     people: 4,
     interval: 0,
+    heatMode: 'relative',
+    heatLimit: 50,
     from: first ? point(first) : null,
     to: second ? point(second) : null,
   },
@@ -171,9 +191,10 @@ watch(
   { immediate: true },
 )
 function discard() {
+  guidance.value = null
   trial.value = null
   index.value = 0
-  error.value = note.value = ''
+  retryText.value = error.value = note.value = ''
 }
 function commit(next) {
   stack.value = [...stack.value.slice(-29), original.value]
@@ -191,6 +212,10 @@ function setScene(key) {
   select('')
   settings.value.scene = key
   if (key === 'custom') aim('from')
+}
+function configureFloor(patch) {
+  if (patch.scene) setScene(patch.scene)
+  Object.assign(settings.value, patch)
 }
 function setAsset(name) {
   angle.value = 0
@@ -256,6 +281,7 @@ onUnmounted(() => {
     query: query.value,
     settings: settings.value,
     trial: trial.value,
+    routine: routine.value, guidance: guidance.value,
     index: index.value,
   })
   skip()
@@ -264,22 +290,30 @@ onUnmounted(() => {
 function show(run) {
   stop()
   if (!run.alternatives.length) {
+    if (guidance.value || run.blocked) {
+      note.value = run.blocked || '已复测 ' + run.tested + ' 套，未找到能改善重点路线的摆法，已保留原图。'
+      return
+    }
     note.value =
       '已复测 ' +
       run.tested +
       ' 套，未找到满足限制且更好的摆法。' +
-      (props.source.custom ? '可尝试用现有家具重排。' : '')
+      (props.source.custom ? '可尝试整屋重排。' : '')
     return
   }
   if (!run.items) simulating.value = true
+  retryText.value = ''
   trial.value = run
   index.value = 0
 }
-function optimize(limits = {}) {
+function optimize(limits = {}, info = null, request = '', local = false) {
   discard()
+  retryText.value = request
+  guidance.value = info
+  if (info && limits.action === 'optimize') limits = {...limits,focus:info.focus}
   select('')
   busy.value = true
-  note.value = '正在复测各档通行宽度…'
+  note.value = local ? '正在用本地基础家具试摆…' : '正在复测各档通行宽度…'
   const job = new Worker(new URL('./floorWorker.js', import.meta.url), { type: 'module' })
   worker = job
   job.onmessage = ({ data }) => {
@@ -288,7 +322,8 @@ function optimize(limits = {}) {
       stop()
       error.value = data.error
     } else if (data.result) show(data.result)
-    else note.value = '正在试摆第 ' + data.tested + ' 套…'
+    else if (data.checked) note.value = '正在按家庭作息复测第 ' + data.checked + ' 套…'
+    else note.value = (data.retry ? '正在调整选配家具，复测第 ' : '正在试摆第 ') + data.tested + ' 套…'
   }
   job.onerror = () => {
     if (worker === job) {
@@ -296,18 +331,27 @@ function optimize(limits = {}) {
       error.value = '优化中断，请重试。'
     }
   }
-  job.postMessage({ plan: original.value, settings: JSON.parse(JSON.stringify(settings.value)), limits })
+  job.postMessage({
+    plan: original.value, routine: routine.value, custom: !!props.source.custom,
+    settings: JSON.parse(JSON.stringify(settings.value)), limits, request, local,
+  })
 }
 async function ask() {
   const text = query.value.trim()
   if (!text || busy.value) return
+  query.value = ''
   discard()
+  retryText.value = text
   select('')
   busy.value = true
   note.value = '正在理解需求…'
   const job = new AbortController()
   controller = job
   const { rooms, furniture } = original.value
+  const basic = blank.value && basicHomeItems(original.value, text)
+  function fallback() {
+    optimize({ action: 'furnish', items: basic }, null, text, true)
+  }
   try {
     const context = {
       scene: settings.value.scene,
@@ -318,6 +362,14 @@ async function ask() {
         return [i, r.name, { widthMm: u - l, depthMm: v - t }]
       }),
       furniture: furniture.map((f) => ({ id: f.id, name: f.name, fixed: f.fixed, center: center(f) })),
+    }
+    const key = goalFor(text)
+    if (key) {
+      const { scene, width } = goals[key]
+      const measured = simulateFloor(original.value, {...settings.value,scene,width}, grid.value, trips.value)
+      if (!measured.routes.length) throw Error('缺少' + scenarios[scene].name + '路线，请先核对房间标注。')
+      context.review = {scene, width, blank:blank.value, routes:routeFacts(measured)}
+      note.value = '正在核对' + goals[key].title + '资料与本户型路线…'
     }
     const response = await fetch('/floor-chat', {
       method: 'POST',
@@ -332,6 +384,7 @@ async function ask() {
     note.value = ''
     if (response.status === 404) throw Error('当前服务尚未加载自定义户型助手，请切换至新版服务。')
     if (data.error) throw Error(data.error)
+    if (basic && data.intent?.action !== 'furnish') return fallback()
     if (data.notice) {
       note.value = data.notice
       return
@@ -347,10 +400,21 @@ async function ask() {
         to: point(rooms[intent.toRoom]),
       })
     settings.value = next
-    if (intent.action === 'simulate') simulating.value = true
+    if (intent.action === 'simulate') {
+      retryText.value = ''
+      simulating.value = true
+    }
     if (intent.action === 'furnish' && !props.source.custom)
       throw Error('新增家具仅支持预设户型或智居 JSON。')
-    if (['optimize', 'furnish'].includes(intent.action)) optimize(intent)
+    if (['optimize', 'furnish'].includes(intent.action)) {
+      const info = data.guidance
+      if (info) {
+        info.scene = next.scene
+        info.width = next.width
+        info.route = context.review.routes[info.focus]?.name
+      }
+      optimize(intent, info, text)
+    }
     else if (intent.action === 'move') {
       const { id, dx, dy } = intent
       const moved = floorMove(original.value, id, dx, dy)
@@ -365,12 +429,13 @@ async function ask() {
           },
         ],
       })
-    } else note.value = '已切换至' + scenarios[next.scene].name + ' · ' + modes[next.view]
+    }
   } catch (e) {
     if (job.signal.aborted) return
     if (e.name === 'AbortError') return
     stop()
-    error.value = e.message + ' 可使用本地优化通行。'
+    if (basic) return fallback()
+    error.value = e.message + (blank.value ? ' 可试摆基础家具。' : ' 可使用本地优化通行。')
   }
 }
 function download() {
@@ -415,7 +480,7 @@ defineExpose({
           :class="[
             'piece',
             symbol?.key === 'table' ? 'dining' : symbol?.key,
-            { chosen: selected === f.id, locked: f.fixed },
+            { chosen: selected === f.id, locked: f.fixed, recent: movedIds.includes(f.id) },
           ]"
           @pointerdown="drag.start($event, f)"
           @click="clickPiece($event, f)"
@@ -503,16 +568,31 @@ defineExpose({
       </div>
     </div>
     <KeepAlive>
-      <FamilyDay v-if="family && simulating" :plan="plan" :grid="grid" :width="settings.width" :speed="settings.speed" @frame="dayFrame=$event" @close="family=false"/>
+      <FamilyDay v-if="family && simulating" :plan="plan" :grid="grid" :width="settings.width" :speed="settings.speed" @frame="dayFrame=$event" @routine="routine=$event" @close="family=false"/>
     </KeepAlive>
-    <div v-if="!family" class="controls">
+    <aside v-if="!family && simulating && !trial && !busy">
+      <div v-if="error || note" class="error" role="status">
+        {{ error || note }}
+        <button aria-label="关闭提示" @click="error = note = ''"><X /></button>
+      </div>
+      <SimulationPanel
+        :result="result" :plan="plan" :routine="routine" :empty="empty" :focus="focus" :motion="motion" :picking="mode"
+        :blank="blank" @update="configureFloor" @focus="focus = $event" @motion="toggleMotion"
+        @pick="!$event || mode === $event ? select('') : aim($event)"
+        @family="mode = ''; family = true" @chat="simulating = false" @optimize="optimize()"
+      />
+    </aside>
+    <div v-else-if="!family" class="controls">
       <button v-if="simulating && !busy" class="day-entry" @click="mode='';family=true">家庭的一天 <span>24 小时模拟 →</span></button>
-      <h3 v-if="!simulating || trial || busy">布局助手</h3>
+      <h3>布局助手</h3>
       <p role="alert" v-if="error">{{ error }}</p>
       <p role="status" v-if="note">{{ note }}</p>
+      <Guidance v-if="guidance && !busy" :info="guidance" :before="baseline" :after="candidate && result" />
+      <DayResult v-if="trial" :run="trial" :row="candidate" />
       <div v-if="trial" class="candidates">
-        <strong>试摆预览 · 应用后可拖动</strong>
-        <p>已复测 {{ trial.tested }} 套 · {{ trial.items ? '按房间成组试摆' : '仅调整通行' }}</p>
+        <strong>{{ trial.regroup ? (trial.automatic ? '通行优化预览' : '整屋重排预览') : '试摆预览' }}</strong>
+        <p v-if="trial.regroup">保留全部家具 · 复测 {{ trial.tested }} 套摆法</p>
+        <p v-else>已复测 {{ trial.tested }} 套 · {{ trial.items ? '按房间成组试摆' : '仅调整通行' }}</p>
         <div class="choices">
           <button :aria-pressed="index === -1" @click="index = -1">原图</button>
           <button v-for="(row, i) in trial.alternatives" :aria-pressed="index === i" @click="index = i">
@@ -525,15 +605,16 @@ defineExpose({
             <p v-if="candidate.tightSeats" role="alert">
               {{ candidate.tightSeats }} 把椅背到墙不足 30 cm，拉椅空间有限。
             </p>
-            <p>
-              <strong>{{ candidate.summary }}</strong>
-            </p>
-            <p>
-              {{ trial.regroup ? '重排' : '新增' }} {{ trial.items.length }} 件家具 · 已复测
-              {{ trial.scenes.length }} 个场景
-            </p>
+            <template v-if="trial.regroup">
+              <p><strong>调整 {{ movedIds.length }} 件 · {{ movedNames }}</strong></p>
+              <p v-if="candidate.summary">{{ candidate.summary }}</p>
+            </template>
+            <template v-else>
+              <p><strong>{{ candidate.summary }}</strong></p>
+              <p>新增 {{ trial.items.length }} 件家具 · 已复测 {{ trial.scenes.length }} 个场景</p>
+            </template>
             <details>
-              <summary>家具清单</summary>
+              <summary>{{ trial.regroup ? '参与重排的家具' : '家具清单' }}</summary>
               <p v-for="item in trial.items">
                 {{ plan.rooms[item.room].name }} · {{ item.name }} {{ item.width }} × {{ item.depth }} mm
               </p>
@@ -543,7 +624,12 @@ defineExpose({
             {{ m.name }} {{ m.dx ? (m.dx > 0 ? '右移' : '左移') + Math.abs(m.dx) + ' mm' : '' }}
             {{ m.dy ? (m.dy > 0 ? '下移' : '上移') + Math.abs(m.dy) + ' mm' : '' }}
           </p>
-          <p v-if="trial.items">
+          <p v-if="trial.regroup">
+            {{ scenarios[settings.scene].name }}可达路线
+            <strong>{{ trial.original.passed }}/{{ trial.original.total }} → {{ candidate.stats.passed }}/{{ candidate.stats.total }}</strong>
+            · {{ candidate.stats.warnings }} 处使用受限
+          </p>
+          <p v-else-if="trial.items">
             {{ scenarios[settings.scene].name }} · {{ candidate.stats.passed }}/{{
               candidate.stats.total
             }}
@@ -562,97 +648,31 @@ defineExpose({
       </div>
       <button class="primary full" v-else-if="busy" @click="stop">停止</button>
       <template v-else-if="!simulating">
+        <button v-if="retryText && !query" class="retry-edit" @click="query = retryText; discard()">重新编辑</button>
         <form @submit.prevent="ask">
           <textarea
             v-model="query"
+            @keydown.enter.exact="submitOnEnter"
             rows="2"
             maxlength="500"
             aria-label="自定义户型需求"
-            :placeholder="blank ? '例如：两人住，布置全屋，主卧要有书桌' : '例如：只移动餐桌，优化通行'"
+            :placeholder="blank ? '例如：两人住，布置全屋，主卧要有书桌' : '例如：家里有老人，帮我优化一下'"
           />
           <button title="发送给 DeepSeek" :disabled="!query.trim()"><Send /></button>
         </form>
-        <p>发送时将需求、房间名称与尺寸、家具摘要交给 DeepSeek。</p>
+        <p v-if="routine">下次优化将按已确认的全天作息排序。</p>
+        <p>发送时将需求、房间与家具摘要及相关路线数据交给 DeepSeek。</p>
         <button v-if="blank" class="primary full" @click="localDesign">试摆基础家具</button>
         <div v-else class="choices">
-          <button v-if="source.custom" class="primary" @click="optimize({ action: 'regroup' })">
-            用现有家具重排
+          <button class="primary" @click="optimize()" :title="source.custom ? '优先调整挡路的家具，必要时成组重排' : '局部平移家具'">
+            <Route />优化通行
           </button>
-          <button @click="optimize()"><Route />优化通行</button>
+          <button v-if="source.custom" title="用现有家具重排，不增减家具" @click="optimize({ action: 'regroup' })">
+            整屋重排
+          </button>
         </div>
       </template>
-      <template v-if="simulating">
-        <h3>
-          生活模拟 <small>空间评分 {{ result.quality.score ?? '—' }}</small>
-        </h3>
-        <fieldset :disabled="busy || !!trial">
-          <div class="choices">
-            <button v-for="(s, k) in scenarios" :aria-pressed="settings.scene === k" @click="setScene(k)">
-              {{ s.name }}
-            </button>
-          </div>
-          <div class="choices" v-if="!family && simulating && settings.scene === 'custom'">
-            <button @click="aim('from')" :aria-pressed="mode === 'from'">选起点</button>
-            <button @click="aim('to')" :aria-pressed="mode === 'to'">选终点</button>
-          </div>
-          <div class="choices">
-            <button
-              v-for="p in result.profiles"
-              :aria-pressed="p.width === settings.width"
-              @click="settings.width = p.width"
-            >
-              {{ p.width / 10 }} cm · {{ p.passed }}/{{ p.routes.length }}
-            </button>
-          </div>
-          <div v-if="['crowd', 'routes'].includes(settings.view)" class="choices">
-            <label
-              >步速
-              <ChoiceMenu
-                label="步速"
-                v-model="settings.speed"
-                :options="
-                  [...new Set([0.6, 1, 1.2, 1.5, settings.speed])].map((value) => ({
-                    value,
-                    label: value + ' m/s',
-                  }))
-                "
-            /></label>
-          </div>
-          <div v-if="settings.view === 'crowd'" class="choices">
-            <label
-              >人数
-              <ChoiceMenu
-                label="人数"
-                v-model="settings.people"
-                :options="[2, 3, 4, 5, 6, 7, 8].map((value) => ({ value, label: value + '' }))"
-            /></label>
-            <label
-              >间隔
-              <ChoiceMenu
-                label="间隔"
-                v-model="settings.interval"
-                :options="
-                  [...new Set([0, 1, 2, 3, 5, 10, settings.interval])].map((value) => ({
-                    value,
-                    label: value + ' 秒',
-                  }))
-                "
-            /></label>
-          </div>
-        </fieldset>
-        <p v-if="!result.routes.length">{{ empty }}</p>
-        <p v-else-if="!result.passed">所选宽度下暂无可达路线，可切换通行宽度或尝试优化。</p>
-        <button
-          v-for="(r, i) in result.routes"
-          :key="r.id"
-          class="journey"
-          :aria-pressed="focus === i"
-          @click="focus = focus === i ? -1 : i"
-        >
-          <span>{{ r.name }} · {{ r.count }} 次</span><b>{{ r.reason || r.meters + ' m' }}</b>
-        </button>
-      </template>
-      <template v-else-if="!trial && !busy">
+      <template v-if="!simulating && !trial && !busy">
         <h3>家具试摆</h3>
         <ChoiceMenu
           label="导入户型家具"
@@ -836,13 +856,6 @@ form {
   white-space: nowrap;
   background: var(--surface);
 }
-.choices label {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
-  font-size: 12px;
-}
 .choices [aria-pressed='true'],
 .choices .primary {
   background: var(--ink);
@@ -858,30 +871,9 @@ form {
   background: var(--accent);
   color: white;
 }
-.journey {
-  width: 100%;
-  justify-content: space-between;
-  text-align: left;
-  border-bottom: 1px solid var(--line);
-  border-radius: 0;
-  overflow-wrap: anywhere;
-}
-.journey b {
-  flex: none;
-  max-width: 48%;
-}
-.journey[aria-pressed='true'] {
-  background: var(--tint);
-}
 .full {
   width: 100%;
   min-height: 36px;
-}
-fieldset {
-  padding: 0;
-  margin: 0;
-  border: 0;
-  min-width: 0;
 }
 form {
   border: 1px solid #cbd2db;

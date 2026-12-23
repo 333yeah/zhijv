@@ -1,8 +1,8 @@
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import { optimize } from './optimizer.js'
 
-// Isolate repeated A* runs from the HTTP event loop. Only compact results
-// and the shortlisted furniture coordinates cross the worker boundary.
+// Isolate repeated A* runs from the HTTP event loop. When a household is active,
+// return every spatially eligible layout for private ranking in the browser.
 if (!isMainThread) {
   const { list, settings, limits } = workerData
   const result = optimize(list, settings, limits, (progress) => parentPort.postMessage({ progress }))

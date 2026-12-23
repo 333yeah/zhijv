@@ -761,10 +761,7 @@ aside > .error {
   margin: 17px 0 10px;
   font-size: 13px;
 }
-.sim-tools .choice:first-child { flex: 1; }
-.sim-tools .choice:nth-child(2) { flex: .85; }
 .sim-tools > button { padding: 8px 5px; color: #465364; }
-.sim-tools .edit-sim { gap: 5px; padding-inline: 9px; background: var(--surface); }
 .heat-summary {
   margin: 22px 0 0;
   padding-bottom: 20px;
@@ -839,3 +836,7 @@ aside > .error {
   transform: rotate(45deg);
 }
 .sim-panel .notes[open] > summary::after { transform: rotate(225deg); margin-top: 3px; }
+.sim-panel .param > .choice { width: 58%; }
+.sim-panel .notes .priority-setting { padding: 0; background: none; }
+.sim-panel .priority-setting .param { margin-top: 0; padding-inline: 0; background: none; }
+.retry-edit { color: var(--accent); white-space: nowrap; font-size: 13px; }

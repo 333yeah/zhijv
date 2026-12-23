@@ -1,3 +1,4 @@
+import { focusGain } from './guidance.js'
 import { externalGrid, analyzePath, moveInPlan } from './external.js'
 import { rect, envelope, overlap } from './geometry.js'
 import { STEP, widths, routeColors } from './simulation.js'
@@ -116,6 +117,8 @@ export function simulateFloor(
   return {
     ...settings,
     ...current,
+    total: current.routes.reduce((sum, route) => sum + route.count, 0),
+    tripsOk: current.routes.reduce((sum, route) => sum + (route.reason ? 0 : route.count), 0),
     profiles,
     grid,
     zones,
@@ -150,7 +153,7 @@ export function floorStats(r) {
   }
 }
 
-function preserves(before, after) {
+export function preserves(before, after) {
   return before.profiles.every((p, i) =>
     p.routes.every((r, j) => {
       const next = after.profiles[i].routes[j]
@@ -160,7 +163,7 @@ function preserves(before, after) {
 }
 
 // Local traffic edits may not separate a chair or bedside table from its partner.
-function associations(plan) {
+export function associations(plan) {
   const pairs = []
   for (const f of plan.furniture) {
     const pattern = /床头柜|nightstand/i.test(f.name)
@@ -198,7 +201,7 @@ function differentEdits(a, b) {
   return changes.size > 0
 }
 
-export function optimizeFloor(plan, settings, limits = {}, report = () => {}) {
+export function optimizeFloor(plan, settings, limits = {}, report = () => {}, ranking) {
   const trips = floorTrips(plan, settings.from, settings.to)
   const grid = externalGrid(plan)
   const base = simulateFloor(plan, settings, grid, trips)
@@ -212,6 +215,7 @@ export function optimizeFloor(plan, settings, limits = {}, report = () => {}) {
       !limits.lockedIds?.includes(f.id) &&
       (!limits.onlyIds?.length || limits.onlyIds.includes(f.id)),
   )
+  if (!movable.length && limits.focus != null) return {tested:0, original, alternatives:[], blocked:'没有可单独移动的家具，请检查锁定条件或尝试整套重排。'}
   if (!movable.length) throw Error('没有可移动的独立家具。请检查锁定条件或使用整套重排。')
   const other = Object.keys(trips.sets).filter(
     (s) => s !== settings.scene && s !== 'custom' && trips.sets[s].length,
@@ -254,7 +258,10 @@ export function optimizeFloor(plan, settings, limits = {}, report = () => {}) {
     const nextGrid = externalGrid(next)
     const after = simulateFloor(next, settings, nextGrid, trips)
     const stats = floorStats(after)
+    const focus = limits.focus == null ? null : focusGain(base, after, limits.focus)
+    if (focus === 0) return
     const gain =
+      (focus || 0) +
       (stats.passed - original.passed) * 1000 +
       (stats.all - original.all) * 100 +
       (stats.score - original.score) * 2 +
@@ -273,7 +280,8 @@ export function optimizeFloor(plan, settings, limits = {}, report = () => {}) {
     )
       return
     const moves = [...(parent?.moves || []), { id: item.id, name: item.name, dx, dy }]
-    best.push({ plan: next, moves, stats, gain })
+    const row = { plan: next, moves, stats, gain }
+    if (!ranking || ranking.accept(row, nextGrid)) best.push(row)
   }
   for (const step of new Set([max, Math.round(max / 2), Math.round(max / 4)])) {
     for (const { item } of options.slice(0, 4)) {
@@ -289,6 +297,7 @@ export function optimizeFloor(plan, settings, limits = {}, report = () => {}) {
     if (tested >= budget - 6) break
   }
   const rank = (a, b) =>
+    ranking?.compare(a, b) ||
     b.gain - a.gain ||
     a.moves.length - b.moves.length ||
     Math.abs(a.moves[0].dx + a.moves[0].dy) - Math.abs(b.moves[0].dx + b.moves[0].dy)

@@ -2,9 +2,10 @@
 import ChoiceMenu from './ChoiceMenu.vue'
 import FamilyLayer from './FamilyLayer.vue'
 import FlowLayer from './FlowLayer.vue'
-import { modes, scenarios, COLS, ROWS, STEP, traffic } from './simulation'
+import { modes, COLS, ROWS, STEP, traffic } from './simulation'
 import { ref, computed, onMounted, watch, toRaw, onUnmounted } from 'vue'
 import {
+  Settings2,
   Route,
   RotateCcw,
   SkipForward,
@@ -506,8 +507,8 @@ function drop(e) {
       点击家具设为{{ picking === 'from' ? '起点' : '终点' }}<button @click="emit('cancel')">取消</button>
     </div>
     <div v-else-if="simulation && !family" class="flow-key">
-      <button @click="emit('panel')">
-        {{ scenarios[simulation.scene].name }} · {{ simulation.width / 10 }} cm
+      <button title="调整通行宽度" @click="emit('panel')">
+        <Settings2 />{{ simulation.width / 10 }} cm
       </button>
       <span v-if="progress < 1" class="flow-progress">
         {{ phase[simulation.view] }}

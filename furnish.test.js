@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { furnish, regroup, standardItems, roomBounds } from './furnish.js'
+import { basicHomeItems, furnish, regroup, standardItems, roomBounds } from './furnish.js'
 import { customSource, updatedDocument, examplePlan } from './customPlan.js'
 import { presets } from './floorPresets.js'
 import { envelope, clearance } from './geometry.js'
@@ -120,4 +120,104 @@ test('regroup a furnished one-bedroom without losing any piece, splitting seats 
     }
   }
   assert.throws(() => optimizeFloor(source.plan, settings, { onlyIds: ['item11'] }), /独立家具/)
+})
+
+// Inventory returned by the model on the 48 m² preset for this short brief.
+const brief = '两人住，全屋布置，要有床'
+const crowded = [
+  ['双人床', 1800, 2000],
+  ['衣柜', 1800, 600],
+  ['床头柜', 450, 400],
+  ['书桌', 1200, 600],
+  ['沙发', 2000, 900],
+  ['茶几', 1000, 550],
+  ['餐桌', 1200, 750],
+  ['餐椅', 450, 450],
+  ['餐椅', 450, 450],
+  ['电视柜', 1600, 400],
+].map(([name, width, depth], i) => ({ name, width, depth, room: i < 4 ? 3 : 0, wall: 'any' }))
+
+test('whole-home retry keeps the double bed, chair pair and every previously passable route', () => {
+  const { plan: empty } = customSource(presets[0])
+  const input = structuredClone(crowded)
+  const progress = []
+  const run = furnish(
+    empty,
+    settings,
+    { action: 'furnish', items: input },
+    (n) => progress.push(n),
+    undefined,
+    brief,
+  )
+  assert.deepEqual(input, crowded)
+  assert.equal(empty.furniture.length, 0)
+  assert.match(run.tradeoff, /电视柜/)
+  assert.deepEqual(
+    progress,
+    Array.from({ length: run.tested }, (_, i) => i + 1),
+  )
+  assert.ok(run.alternatives.length >= 2)
+  assert.equal(run.alternatives[0].stats.warnings, 0)
+  for (const row of run.alternatives) {
+    assert.equal(row.plan.furniture.length, 9)
+    assert.equal(row.plan.furniture.filter((i) => i.name === '餐椅').length, 2)
+    const [x, y, r, b] = envelope(row.plan.furniture.find((i) => i.name === '双人床').parts)
+    assert.deepEqual(
+      [r - x, b - y].sort((a, b) => a - b),
+      [1800, 2000],
+    )
+    for (const scene of run.scenes)
+      assert.ok(
+        simulateFloor(row.plan, { ...settings, scene }).profiles.every((p) => p.passed === p.routes.length),
+      )
+  }
+})
+
+test('explicit requests and manual item lists are not optional', () => {
+  const { plan: empty } = customSource(presets[0])
+  const intent = { action: 'furnish', items: crowded }
+  const run = furnish(empty, settings, intent, undefined, undefined, brief + '，必须有电视柜')
+  assert.match(run.tradeoff, /茶几/)
+  assert.ok(run.alternatives.every((a) => a.plan.furniture.some((i) => i.name === '电视柜')))
+  assert.throws(() => furnish(empty, settings, intent), /受阻/)
+  assert.throws(
+    () => furnish(empty, settings, intent, undefined, undefined, brief + '，电视柜、茶几和床头柜都要'),
+    /受阻/,
+  )
+})
+
+test('a basic whole-home brief recovers from incomplete suggestions without losing constraints', () => {
+  const { plan: empty } = customSource(presets[0])
+  const basics = basicHomeItems(empty, brief)
+  assert.ok(basics.some((i) => i.name === '双人床' && i.width >= 1500))
+  for (const extra of ['，床要靠左墙', '，不要沙发', '，主卧放书桌', '，床宽1.8米', '，要两张单人床']) {
+    assert.equal(basicHomeItems(empty, brief + extra), undefined)
+  }
+  assert.equal(basicHomeItems(empty, '只加一张床'), undefined)
+  assert.equal(basicHomeItems(customSource(examplePlan).plan, brief), undefined)
+  const run = furnish(
+    empty,
+    settings,
+    { action: 'furnish', items: [crowded[4]] },
+    undefined,
+    undefined,
+    brief,
+  )
+  assert.deepEqual(run.items, basics)
+  assert.ok(run.alternatives.length)
+})
+
+test('a passable but cramped two-person home is compared with a less crowded layout', () => {
+  const { plan: empty } = customSource(presets[0])
+  const items = [
+    ...crowded.slice(0, 9),
+    { name: '餐边柜', room: 0, width: 1200, depth: 400, wall: 'any' },
+    { name: '冰箱', room: 2, width: 700, depth: 700, wall: 'any' },
+    { name: '橱柜', room: 2, width: 1800, depth: 600, wall: 'any' },
+  ]
+  const run = furnish(empty, settings, { action: 'furnish', items }, undefined, undefined, brief)
+  assert.equal(run.alternatives[0].stats.warnings, 0)
+  assert.equal(run.alternatives[0].stats.passed, 5)
+  assert.ok(run.items.some((i) => i.name === '双人床' && i.width === 1800))
+  if (run.items.length < items.length) assert.match(run.tradeoff, /茶几/)
 })

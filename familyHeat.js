@@ -16,7 +16,7 @@ export function inPeriod(hour, { start, end }) {
 
 // Imported drawings have room labels rather than closed polygons. Stop at
 // partition and door lines, and break ties in open spaces by the nearest label.
-function areas(plan) {
+export function areas(plan) {
   if (!plan) return { names: [...rooms.map((r) => r[0]), '走廊'], locate: areaAt }
   const zones = plan.rooms.map((r) => ({ ...r, bounds: roomBounds(plan, r) }))
   function locate([x, y]) {
