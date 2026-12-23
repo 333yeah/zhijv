@@ -99,7 +99,7 @@ onMounted(async () => (paths.value = await (await fetch('/plan.json')).json()))
   margin-bottom: 12px;
 }
 .search:focus-within {
-  border-color: var(--purple);
+  border-color: var(--accent);
 }
 input {
   outline: none;
@@ -115,7 +115,7 @@ p,
   margin: 12px 0;
 }
 .placing {
-  color: var(--purple);
+  color: var(--accent);
   margin: 6px 0;
 }
 .placing button:first-child {
@@ -139,8 +139,8 @@ p,
 }
 .cards button:hover,
 .cards button[aria-pressed='true'] {
-  border-color: #9187ff;
-  background: #f2f0ff;
+  border-color: #285fde;
+  background: var(--tint);
 }
 .cards svg {
   width: 90%;

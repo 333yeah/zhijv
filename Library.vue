@@ -18,6 +18,7 @@ const props = defineProps([
   'previous',
   'compare',
   'parseProject',
+  'saveMode',
 ])
 const emit = defineEmits(['close', 'apply', 'discard'])
 const key = archiveKey
@@ -78,6 +79,7 @@ const stamp = (time) =>
 const plans = ref([]),
   notice = ref(''),
   name = ref(''),
+  nameInput = ref(null),
   removeId = ref(''),
   paths = ref(),
   dialog = ref()
@@ -177,6 +179,7 @@ const diff = computed(() => {
 })
 onMounted(async () => {
   dialog.value.showModal()
+  if (props.saveMode) nameInput.value?.focus()
   try {
     const rows = JSON.parse(localStorage.getItem(key) || '[]')
     if (
@@ -295,7 +298,7 @@ function pick(side, id) {
     <template v-else>
       <div class="library-top">
         <h3 v-if="run"><WandSparkles />通行优化</h3>
-        <h3 v-else>{{ compare ? '修改前后对比' : preview ? 'AI 候选方案' : '方案库' }}</h3>
+        <h3 v-else>{{ compare ? '修改前后对比' : preview ? 'AI 候选方案' : saveMode ? '保存当前方案' : '方案库' }}</h3>
         <span v-if="run"
           >{{ run.rounds.filter((r) => r.count).length }} 轮搜索 · 复测 {{ run.tested }} 套 · 保留
           {{ trials.length }} 套</span
@@ -400,7 +403,7 @@ function pick(side, id) {
         <button @click="file.click()" :disabled="uploading"><Upload />加载户型</button>
         <button @click="load()" :disabled="uploading" v-if="!compare && !preview">一居室示例</button>
         <button @click="download(choices[0])"><Download />下载项目</button>
-        <input v-model="name" maxlength="32" placeholder="方案名称" aria-label="方案名称" />
+        <input ref="nameInput" v-model="name" @keydown.enter.prevent="!$event.isComposing && save(false)" maxlength="32" placeholder="方案名称" aria-label="方案名称" />
         <button @click="save(false)"><BookmarkPlus />保存当前</button>
         <button v-if="selectedTrial" @click="save(true)">保存试摆</button>
         <button v-if="preview && !compare" @click="emit('discard')">放弃试摆</button>
@@ -583,14 +586,14 @@ function pick(side, id) {
   border-bottom: 1px solid var(--line);
 }
 .version-list button[aria-pressed='true'] {
-  background: #f2efff;
-  color: var(--purple);
+  background: var(--tint);
+  color: var(--accent);
 }
 .version-list button small {
   font-size: 12px;
 }
 .history summary {
-  color: var(--purple);
+  color: var(--accent);
 }
 
 .library {
@@ -636,12 +639,12 @@ p {
 }
 .library-form button {
   font-size: 13px;
-  background: #f1f0ff;
-  color: var(--purple);
+  background: var(--tint);
+  color: var(--accent);
 }
 .library-form strong {
   font-size: 19px;
-  color: var(--purple);
+  color: var(--accent);
 }
 input,
 select {
@@ -659,9 +662,9 @@ select {
   font-weight: 600;
 }
 .delta {
-  background: #f3f2ff;
+  background: var(--tint);
   padding: 10px 14px;
-  color: #463bad;
+  color: #264d93;
   border-radius: 9px;
   font-size: 13px;
   flex-wrap: wrap;
@@ -691,8 +694,8 @@ select {
   padding: 3px clamp(1px, 0.6vw, 8px);
 }
 .audit tr.active {
-  color: #463bad;
-  background: #f3f2ff;
+  color: #264d93;
+  background: var(--tint);
   font-weight: 600;
 }
 .plan-columns {
@@ -771,7 +774,7 @@ p {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: #4238a5;
+  color: #264d93;
 }
 .trial-cards {
   display: grid;
@@ -804,13 +807,13 @@ p {
   font-weight: 400;
 }
 .trial-cards button[aria-pressed='true'] {
-  background: #f3f1ff;
-  border-color: #877aef;
-  color: #5042d3;
-  box-shadow: inset 0 0 0 1px #bdb5fa;
+  background: var(--tint);
+  border-color: #285fde;
+  color: #285fde;
+  box-shadow: inset 0 0 0 1px #b9cef4;
 }
 .trial-cards button:hover {
-  border-color: #887cef;
+  border-color: #285fde;
 }
 .rationale {
   font-size: 13px;
@@ -832,7 +835,7 @@ p {
   font-weight: 600;
 }
 .audit summary {
-  color: var(--purple);
+  color: var(--accent);
   cursor: pointer;
   display: list-item;
 }
@@ -846,7 +849,7 @@ p {
   background: #f5f5fb;
 }
 .optimizer .library-meta .save-trial {
-  color: var(--purple);
+  color: var(--accent);
   font-weight: 600;
 }
 .optimizer .library-form {

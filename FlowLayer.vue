@@ -1,70 +1,53 @@
 <script setup>
 import CrowdLayer from './CrowdLayer.vue'
 import { computed } from 'vue'
-import { COLS, ROWS, STEP, traffic, reachable } from './simulation'
-const props = defineProps(['result', 'focus', 'motion'])
-const routes = computed(() => props.result.routes.filter((_, i) => props.focus < 0 || props.focus === i))
-const gradient = [
-  [39, 89, 233],
-  [12, 190, 238],
-  [20, 201, 144],
-  [244, 230, 60],
-  [255, 127, 22],
-  [215, 24, 62],
-]
-function color(t) {
-  const a = t * (gradient.length - 1),
-    i = Math.min(gradient.length - 2, Math.floor(a))
-  return [
-    ...gradient[i].map((v, k) => v + (gradient[i + 1][k] - v) * (a - i)),
-    Math.min(225, Math.sqrt(t) * 270),
-  ]
-}
-const heat = computed(() => traffic(props.result))
-const raster = computed(() => {
-  const { grid, view, width } = props.result
-  const canvas = document.createElement('canvas')
-  canvas.width = COLS
-  canvas.height = ROWS
-  const context = canvas.getContext('2d'),
-    pixels = context.createImageData(COLS, ROWS)
-  if (view === 'heat') {
-    const { field, limit } = heat.value
-    for (let i = 0; i < grid.length; i++)
-      if (field[i] > 0) pixels.data.set(color(Math.min(1, field[i] / limit)), 4 * i)
-  } else {
-    const open = reachable(grid, width)
-    for (let i = 0; i < grid.length; i++) {
-      if (grid[i] < 250) continue
-      pixels.data.set(
-        open[i] ? [26, 184, 138, 104] : grid[i] < width / 2 ? [242, 156, 44, 147] : [224, 64, 65, 137],
-        4 * i,
-      )
-    }
-  }
-  context.putImageData(pixels, 0, 0)
-  return canvas.toDataURL()
+import { HEAT_TRAVEL } from './simulation'
+import FlowRaster from './FlowRaster.vue'
+const props = defineProps({
+  result: Object, focus: Number, motion: Boolean, progress: { type: Number, default: 1 },
 })
+const reveal = (i, n) => Math.min(1, Math.max(0, (props.progress - 0.65 * i / Math.max(1, n - 1)) / 0.35))
+const routes = computed(() => props.result.routes.filter((_, i) => props.focus < 0 || props.focus === i))
+const cursors = computed(() => {
+  if (props.result.view !== 'heat' || props.progress >= HEAT_TRAVEL) return []
+  const t = props.progress / HEAT_TRAVEL
+  return props.result.routes.filter((r) => !r.reason && r.count).map(({ points }) => {
+    const k = t * (points.length - 1)
+    const a = points[Math.floor(k)], b = points[Math.ceil(k)]
+    return [a[0] + (b[0] - a[0]) * (k % 1), a[1] + (b[1] - a[1]) * (k % 1)]
+  })
+})
+
+// Round only the display path, keeping the original cells for all measurements.
+// Short sections keep the curve inside the walking corridor even at a sharp turn.
+function ribbon(points) {
+  if (!points.length) return ''
+  const nodes = points.filter((_, i) => i % 6 === 0 || i === points.length - 1)
+  let path = 'M' + nodes[0]
+  for (let i = 1; i < nodes.length - 1; i++) {
+    const [x, y] = nodes[i], [u, v] = nodes[i + 1]
+    path += ' Q' + nodes[i] + ' ' + (x + u) / 2 + ',' + (y + v) / 2
+  }
+  return path + ' L' + nodes.at(-1)
+}
+const paths = computed(() => routes.value.map((r) => ribbon(r.points)))
 const conflicts = computed(() =>
   routes.value.filter((r) => r.reason).flatMap((r) => (r.pinch ? [[r.pinch.x, r.pinch.y]] : r.ends)),
 )
 </script>
 <template>
   <g class="flow-layer" pointer-events="none">
-    <image
-      v-if="['heat', 'stress'].includes(result.view)"
-      :href="raster"
-      :x="-STEP / 2"
-      :y="-STEP / 2"
-      :width="COLS * STEP"
-      :height="ROWS * STEP"
-      preserveAspectRatio="none"
-    />
+    <FlowRaster v-if="['heat', 'stress'].includes(result.view)" :result="result" :progress="progress" />
+    <g v-for="(cursor, index) in cursors" :key="index" :transform="'translate(' + cursor.join(' ') + ')'">
+      <circle r="145" fill="#285fde" fill-opacity=".17" />
+      <circle r="72" fill="#285fde" stroke="white" stroke-width="28" />
+    </g>
     <g v-if="result.view === 'quality'">
       <polygon
         v-for="(z, i) in result.zones"
         :key="i"
         :points="z.poly.join(' ')"
+        :opacity="reveal(i, result.zones.length)"
         :stroke="z.hits.length ? '#c54916' : '#00836b'"
         stroke-dasharray="70 25"
         stroke-width="20"
@@ -83,40 +66,27 @@ const conflicts = computed(() =>
     </g>
     <CrowdLayer v-if="result.view === 'crowd'" :result="result" :motion="motion" />
     <template v-if="result.view === 'routes' || focus >= 0">
-      <g v-for="r in routes" :key="r.name" :style="{ color: r.color }">
+      <g v-for="(r, i) in routes" :key="r.name" :style="{ color: r.color }">
         <template v-if="r.points.length">
-          <polyline
-            :points="r.points.join(' ')"
-            stroke="white"
-            stroke-width="105"
-            fill="none"
-            stroke-linejoin="round"
-          />
-          <polyline
-            :points="r.points.join(' ')"
-            stroke="currentColor"
-            stroke-width="64"
-            fill="none"
-            stroke-linejoin="round"
-          />
-          <circle
-            v-for="[x, y] in r.ends"
-            :cx="x"
-            :cy="y"
-            r="93"
-            fill="currentColor"
-            stroke="white"
-            stroke-width="32"
-          />
-          <circle v-if="motion && r.meters" r="82" stroke="currentColor" stroke-width="42" fill="white">
-            <animateMotion
-              :key="r.points.join(' ')"
-              :path="'M' + r.points.join(' L')"
-              :dur="Math.max(0.25, r.meters / result.speed) + 's'"
-              repeatCount="indefinite"
-            />
-          </circle>
+          <g v-if="reveal(i, routes.length) > 0" fill="none" stroke="currentColor"
+            stroke-linecap="round" stroke-linejoin="round"
+            stroke-dasharray="1 1" :stroke-dashoffset="1 - reveal(i, routes.length)">
+            <path :d="paths[i]" pathLength="1" stroke-width="365" opacity=".10" />
+            <path :d="paths[i]" pathLength="1" stroke-width="265" opacity=".22" />
+            <path :d="paths[i]" pathLength="1" stroke-width="172" opacity=".55" />
+          </g>
         </template>
+      </g>
+      <g v-if="motion && progress === 1">
+        <g v-for="(r, i) in routes" :key="r.id">
+          <g v-if="r.meters" :style="{ color: r.color }">
+            <circle r="127" fill="currentColor" stroke="white" stroke-width="19" />
+            <path d="M-33 -54 L30 0 L-33 54" fill="none" stroke="white" stroke-width="32"
+              stroke-linecap="round" stroke-linejoin="round" />
+            <animateMotion :key="paths[i]" :path="paths[i]" rotate="auto"
+              :dur="Math.max(0.25, r.meters / result.speed) + 's'" repeatCount="indefinite" />
+          </g>
+        </g>
       </g>
     </template>
     <g
@@ -140,7 +110,7 @@ const conflicts = computed(() =>
         >
       </g>
     </g>
-    <g v-if="['routes', 'stress'].includes(result.view) || focus >= 0">
+    <g v-if="progress === 1 && (['routes', 'stress'].includes(result.view) || focus >= 0)">
       <g v-for="([x, y], i) in conflicts" :key="i" :transform="'translate(' + x + ' ' + y + ')'">
         <circle r="135" fill="#d62c32" stroke="white" stroke-width="32" /><path
           d="M-50 -50L50 50M-50 50L50 -50"

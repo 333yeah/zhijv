@@ -4,6 +4,8 @@ import { modes, scenarios, COLS, ROWS, STEP, traffic } from './simulation'
 import { ref, computed, onMounted, watch, toRaw, onUnmounted } from 'vue'
 import {
   Route,
+  RotateCcw,
+  SkipForward,
   Users,
   RotateCw,
   Trash2,
@@ -47,7 +49,7 @@ const props = defineProps([
   'placing',
   'angle',
 ])
-const emit = defineEmits(['endpoint', 'select', 'error', 'configure', 'panel', 'edit', 'cancel'])
+const emit = defineEmits(['play', 'endpoint', 'select', 'error', 'configure', 'panel', 'edit', 'cancel'])
 const paths = ref(null),
   labels = ref(true),
   zoom = ref(100),
@@ -232,11 +234,48 @@ function leave() {
   heatAt.value = null
   if (props.placing && !drag) ghost.value = null
 }
+const progress = ref(1)
+const replayId = ref(0)
+const duration = { routes: 2400, heat: 5800, stress: 2200, quality: 1800 }
+const phase = { routes: '绘制动线', heat: '累积人流', stress: '检测通行', quality: '检查使用区' }
 const heatAt = ref(null)
+let frame
+function skip() {
+  cancelAnimationFrame(frame)
+  progress.value = 1
+}
+function replay() {
+  skip()
+  heatAt.value = null
+  replayId.value++
+  const { view, routes, zones } = props.simulation
+  if (view === 'heat' && !routes.some((r) => !r.reason && r.count)) return
+  if (view === 'quality' && !zones.length) return
+  const ms = duration[view]
+  if (!ms) {
+    if (!props.motion) emit('play')
+    return
+  }
+  progress.value = 0
+  let start
+  function advance(time) {
+    start ??= time
+    progress.value = Math.min(1, (time - start) / ms)
+    if (progress.value < 1) frame = requestAnimationFrame(advance)
+  }
+  frame = requestAnimationFrame(advance)
+}
+watch(() => props.simulation, (result) => {
+  const autoplay = result?.view === 'routes' ? props.motion : !matchMedia('(prefers-reduced-motion: reduce)').matches
+  if (result && duration[result.view] && autoplay) replay()
+  else skip()
+}, { immediate: true })
+watch(() => props.motion, (playing) => { if (!playing) skip() })
+onUnmounted(skip)
 const heat = computed(() => (props.simulation?.view === 'heat' ? traffic(props.simulation) : null))
 watch(heat, () => (heatAt.value = null))
 function sample(e) {
-  if (!heat.value) return
+  if (!heat.value || progress.value < 1) return
   const matrix = e.currentTarget.querySelector('svg')?.getScreenCTM()
   if (!matrix) return
   const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(matrix.inverse())
@@ -415,7 +454,8 @@ function drop(e) {
             pointer-events="none"
           />
         </g>
-        <FlowLayer v-if="simulation" :result="simulation" :focus="focus" :motion="motion" />
+        <FlowLayer v-if="simulation" :key="replayId" :result="simulation" :focus="focus"
+          :motion="motion" :progress="progress" />
         <g v-if="labels" class="room">
           <text v-for="[name, x, y] in names" :key="name" :x="x" :y="y" dy=".34em">{{ name }}</text>
         </g>
@@ -466,7 +506,11 @@ function drop(e) {
       <button @click="emit('panel')">
         {{ scenarios[simulation.scene].name }} · {{ simulation.width / 10 }} cm
       </button>
-      <span v-if="simulation.view === 'heat'" class="heat-key"
+      <span v-if="progress < 1" class="flow-progress">
+        {{ phase[simulation.view] }}
+        <progress :value="progress" max="1" :aria-label="phase[simulation.view]" />
+      </span>
+      <span v-else-if="simulation.view === 'heat'" class="heat-key"
         >0 <b /> {{ Math.round(heat.limit * 10) / 10 }}{{ simulation.heatMode === 'absolute' ? '+' : '' }} 次
         <strong v-if="heatAt !== null">此处 {{ heatAt }}</strong></span
       >
@@ -482,6 +526,12 @@ function drop(e) {
       <span v-else
         >{{ simulation.passed }} / {{ simulation.routes.length }} 条可达 · {{ simulation.meters }} m</span
       >
+      <button v-if="progress < 1" class="playback" @click="skip" title="直接显示结果">
+        <SkipForward />跳过
+      </button>
+      <button v-else class="playback" @click="replay" title="重新播放模拟">
+        <RotateCcw />重播
+      </button>
     </div>
     <div v-else-if="mode" class="results" role="status">
       <template v-if="mode === 'check'">

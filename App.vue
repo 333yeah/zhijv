@@ -1,20 +1,23 @@
 <script setup>
 import { ref, computed, nextTick, onMounted } from 'vue'
 import {
-  ArrowUp,
+  Send,
   ChartNoAxesColumn,
   Columns2,
   FolderOpen,
+  Plus,
+  Save,
+  LayoutTemplate,
   ArrowUpRight,
   Download,
   Undo2,
   RotateCcw,
-  Sparkles,
+  MessageSquare,
   Sofa,
   Activity,
   PencilRuler,
   Ruler,
-  WandSparkles,
+  Route,
   Check,
   LoaderCircle,
   X,
@@ -27,7 +30,14 @@ import Plan from './Plan.vue'
 import SimulationPanel from './SimulationPanel.vue'
 import { buildGrid, options, simulate, scenarios } from './simulation'
 import { doorStates } from './spatial'
-import { objects } from './layout'
+import { describe, objects } from './layout'
+// New projects open with noopener so the current drawing and chat stay in their own tab.
+const newProject = ref(null)
+const start = new URLSearchParams(location.search).get('new')
+if (start === 'empty' || start === 'sample') {
+  if (!sessionStorage.zhijv && start === 'empty') sessionStorage.zhijvDrawing = '[]'
+  history.replaceState(null, '', location.pathname)
+}
 const session = (sessionStorage.zhijv ||= crypto.randomUUID())
 const layout = ref({ items: [], history: [] }),
   selected = ref(''),
@@ -66,7 +76,9 @@ function pickEndpoint(id) {
   picking.value = ''
 }
 const archiveOnly = ref(false)
-function openLibrary(before = false, archive = false) {
+const saveMode = ref(false)
+function openLibrary(before = false, archive = false, save = false) {
+  saveMode.value = save
   archiveOnly.value = archive
   compare.value = before
   error.value = ''
@@ -125,6 +137,21 @@ const settings = ref(restoreSettings()),
   motion = ref(!matchMedia('(prefers-reduced-motion: reduce)').matches)
 const library = ref(false),
   preview = ref(null)
+const recommendation = computed(() => {
+  const run = preview.value?.optimization
+  const best = run?.alternatives[0]
+  if (!best || !run.original) return null
+  const moves = best.actions.map(({ id, dx, dy }) => {
+    const item = best.items.find((i) => i.id === id)
+    const distance = [
+      dx && (dx > 0 ? '右移' : '左移') + ' ' + Math.abs(dx) + ' mm',
+      dy && (dy > 0 ? '下移' : '上移') + ' ' + Math.abs(dy) + ' mm',
+    ].filter(Boolean).join(' · ')
+    const { room, name } = item ? describe(item) : { name: '家具' }
+    return { id, name: (room || '') + name, distance }
+  })
+  return { moves, before: run.original.score, after: best.stats.score, facts: best.facts?.slice(0, 2) }
+})
 function setPreview(trial) {
   preview.value = trial
   try {
@@ -180,7 +207,7 @@ function showSimulation(active, details = active) {
   if (!details) scroll()
 }
 const samples = [
-  [WandSparkles, '帮我改善这个家的通行体验'],
+  [Route, '帮我改善这个家的通行体验'],
   [Activity, '模拟日常起居，生成人流热力图'],
   [Ruler, '量一下沙发和餐桌的净距'],
   [Sofa, '把客厅沙发向右移动 50 厘米'],
@@ -351,19 +378,14 @@ onMounted(() => action('state'))
 <template>
   <header>
     <div class="brand">
-      <svg width="34" height="34" viewBox="0 0 36 36">
-        <rect width="36" height="36" rx="10" fill="#5448de" />
-        <path
-          d="M8 27V14L18 7L28 14V27H21V19H15V27Z"
-          stroke="white"
-          stroke-width="2.6"
-          stroke-linejoin="round"
-          fill="none"
-        /></svg
-      >智居
+      <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M2 14 16 3l14 11v14H2Z M16 3l-2 20" fill="none" stroke="currentColor"
+          stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" />
+      </svg>智居
     </div>
     <i />
     <div class="project">三居室方案 <span>108 m²</span></div>
+    <button class="new-project" @click="newProject.showModal()" title="新建方案"><Plus />新建</button>
     <nav class="workspace-tabs">
       <button :aria-pressed="!simActive" @click="showSimulation(false)"><PencilRuler />布局设计</button>
       <button :aria-pressed="simActive" @click="showSimulation(true)"><Activity />生活模拟</button>
@@ -372,15 +394,18 @@ onMounted(() => action('state'))
       <button
         :disabled="busy || !layout.items.length"
         @click="openLibrary(false, true)"
-        title="方案库"
-        aria-label="方案库"
+        title="打开方案库或导入户型"
+        aria-label="打开方案库"
       >
-        <FolderOpen /><b>方案库</b>
+        <FolderOpen /><b>打开</b>
+      </button>
+      <button :disabled="busy || !layout.items.length" @click="openLibrary(false, true, true)" title="保存方案">
+        <Save /><b>保存</b>
       </button>
       <button :disabled="busy || !layout.canUndo" @click="action('undo')" title="撤销上一轮">
-        <Undo2 /><b>撤销</b>
+        <Undo2 />
       </button>
-      <button :disabled="busy" @click="confirmReset = true" title="重置户型"><RotateCcw /><b>重置</b></button>
+      <button :disabled="busy" @click="confirmReset = true" title="重置户型"><RotateCcw /></button>
       <button class="primary" :disabled="busy" @click="action('export')" title="导出 OpenCalque 图纸">
         <Download />导出<span>图纸</span>
       </button>
@@ -402,6 +427,7 @@ onMounted(() => action('state'))
       :motion="motion"
       @configure="configure"
       @panel="panel = true"
+      @play="motion = true"
       :selected="selected"
       :changed="changed"
       @select="selected = $event"
@@ -409,7 +435,7 @@ onMounted(() => action('state'))
     />
     <aside>
       <nav v-if="!simulation" class="side-tabs">
-        <button :aria-pressed="!assets" @click="showAssets(false)"><Sparkles />布局助手</button>
+        <button :aria-pressed="!assets" @click="showAssets(false)"><MessageSquare />布局助手</button>
         <button :aria-pressed="assets" @click="showAssets(true)"><Sofa />家具素材库</button>
       </nav>
       <div class="summary-bar" v-if="metrics && (!simulation || layout.previous)">
@@ -435,7 +461,7 @@ onMounted(() => action('state'))
 
       <nav v-if="simulation" class="side-tabs">
         <button :aria-pressed="panel" @click="panel = true"><Activity />模拟设置</button>
-        <button :aria-pressed="!panel" @click="showChat"><Sparkles />布局助手</button>
+        <button :aria-pressed="!panel" @click="showChat"><MessageSquare />布局助手</button>
       </nav>
       <SimulationPanel
         v-if="simulation && panel"
@@ -453,10 +479,9 @@ onMounted(() => action('state'))
       <div v-show="!assets && (!panel || !simulation)" class="chat-area">
         <div class="thread" ref="thread">
           <div v-if="!layout.history.length && !pending" class="welcome">
-            <div class="avatar"><Sparkles /></div>
-            <h2>想怎么调整你的家？</h2>
-            <p>告诉我想改善什么。我会查找通行瓶颈，试摆多套方案，比较后再由你决定。</p>
-            <h4>试试这些指令</h4>
+            <h2>想调整哪里？</h2>
+            <p>在图上选一件家具，或直接描述需求。你可以先预览，再决定是否应用。</p>
+            <h4>常用操作</h4>
             <button v-for="[icon, label] in samples" :key="label" :disabled="busy" @click="send(label)">
               <component :is="icon" />{{ label }}<ArrowUpRight />
             </button>
@@ -469,9 +494,18 @@ onMounted(() => action('state'))
                 <pre v-if="s.actions">{{ JSON.stringify(s.actions, null, 2) }}</pre>
               </div>
             </details>
-            <div :class="m.role">
+            <template v-if="j === layout.history.length - 1 && m.role === 'assistant' && recommendation && !busy && steps.some(s => s.preview?.optimization)">
+              <p class="proposal-intro">
+                {{ m.content.startsWith('本次使用本地模拟搜索') ? '本地模拟' : '已对比' }} {{ preview.optimization.tested }} 套布局，建议移动 {{ recommendation.moves.length }} 件家具。
+              </p>
+              <details class="proposal-details">
+                <summary>查看完整分析</summary>
+                <div>{{ m.content }}</div>
+              </details>
+            </template>
+            <div v-else :class="m.role">
               <template v-if="m.role === 'assistant'">
-                <Sparkles />
+                <MessageSquare />
                 <span
                   ><template v-for="(part, k) in m.content.split(/\*\*([^*]+)\*\*/g)" :key="k"
                     ><strong v-if="k % 2">{{ part }}</strong
@@ -487,7 +521,7 @@ onMounted(() => action('state'))
               <span>{{ pending }}</span>
             </div>
             <div class="search-log" v-if="steps.some((s) => s.tool === 'optimize_layout')" aria-live="polite">
-              <b><WandSparkles />正在优化通行</b>
+              <b><Route />正在优化通行</b>
               <div v-for="step in steps.filter((s) => s.round || s.notes)"><Check />{{ step.step }}</div>
             </div>
             <progress
@@ -499,9 +533,17 @@ onMounted(() => action('state'))
             ></progress>
             <div class="thinking"><LoaderCircle class="spin" />{{ steps.at(-1)?.step || '连接中' }}</div>
           </template>
+          <section v-if="recommendation && !busy" class="suggestion" aria-label="推荐方案">
+            <strong>推荐方案</strong> <small>尚未应用</small>
+            <div v-for="move in recommendation.moves" :key="move.id">
+              <span>{{ move.name }}</span><b>{{ move.distance }}</b>
+            </div>
+            <div v-for="fact in recommendation.facts" :key="fact">{{ fact }}</div>
+            <div><span>空间评分</span><b>{{ recommendation.before }} → {{ recommendation.after }}</b></div>
+          </section>
         </div>
         <div class="compose">
-          <button class="show-preview" v-if="preview && !busy" @click="openLibrary()">
+          <button class="primary show-preview" v-if="preview && !busy" @click="openLibrary()">
             {{
               preview.optimization
                 ? '查看 ' + preview.optimization.alternatives.length + ' 套通行优化方案'
@@ -518,7 +560,7 @@ onMounted(() => action('state'))
               v-model="draft"
               rows="2"
               maxlength="500"
-              placeholder="描述你想调整的布局…"
+              placeholder="描述你的想法…"
               aria-label="输入布局需求"
               @keydown.enter.exact="
                 (e) => {
@@ -537,7 +579,7 @@ onMounted(() => action('state'))
                 @click="send(samples[0][1])"
                 title="自主优化当前场景"
               >
-                <WandSparkles />优化通行
+                <Route />优化通行
               </button>
               <span v-else class="preflight"><Check />确认后应用</span
               ><small>{{ layout.configured ? 'DeepSeek' : '等待配置' }}</small>
@@ -551,7 +593,7 @@ onMounted(() => action('state'))
                 title="发送"
                 @click="send(draft)"
               >
-                <ArrowUp />
+                <Send />
               </button>
             </div>
           </div>
@@ -567,12 +609,26 @@ onMounted(() => action('state'))
     :preview="archiveOnly ? null : preview"
     :previous="layout.previous"
     :compare="compare"
+    :saveMode="saveMode"
     :parseProject="parseProject"
     :settings="settings"
     @apply="apply"
     @close="library = false"
     @discard="discard"
   />
+  <dialog ref="newProject" class="project-dialog" aria-labelledby="new-title">
+    <div><h2 id="new-title">新建方案</h2><button aria-label="关闭" @click="newProject.close()"><X /></button></div>
+    <p>在新标签页开始设计，当前图纸和对话会保留。</p>
+    <a href="/?new=empty" target="_blank" rel="noopener" @click="newProject.close()">
+      <LayoutTemplate /><span>空房布局<small>108 m² 三居室，保留墙体、门窗和固定设施</small></span><ArrowUpRight />
+    </a>
+    <a href="/?new=sample" target="_blank" rel="noopener" @click="newProject.close()">
+      <Sofa /><span>从样板房开始<small>108 m² 三居室，已布置家具</small></span><ArrowUpRight />
+    </a>
+    <button :disabled="busy || !layout.items.length" @click="newProject.close(); openLibrary(false, true)">
+      <FolderOpen />打开已有方案或导入户型
+    </button>
+  </dialog>
   <div class="modal" v-if="confirmReset" @click.self="confirmReset = false">
     <section role="dialog">
       <h3>恢复原始布局？</h3>

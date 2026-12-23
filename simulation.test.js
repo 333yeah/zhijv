@@ -5,6 +5,7 @@ import { change } from './layout.js'
 import { chat } from './agent.js'
 import {
   buildGrid,
+  buildTraffic,
   COLS,
   ROWS,
   STEP,
@@ -138,4 +139,25 @@ test('the model receives compact read-only simulation metrics matching client se
   assert.equal(reply.next, initial)
   assert.equal(events.at(-1).analysis.settings.width, 650)
   assert.equal(reply.log.length, 0)
+})
+
+test('animated traffic and entry flood reproduce the static layers', () => {
+  for (const width of [500, 650, 800]) {
+    const result = simulate(items, { width })
+    const frames = Array.from({ length: 120 }, () => [])
+    buildTraffic(result, (i, weight, t) => {
+      assert.ok(t >= 0 && t <= 1)
+      frames[Math.min(119, Math.floor(t * 120))].push([i, weight])
+    })
+    const field = new Float32Array(result.grid.length)
+    for (const frame of frames) for (const [i, weight] of frame) field[i] += weight
+    const expected = traffic(result).field
+    // Parallel arrivals can reorder Float32 additions at shared cells.
+    assert.ok(field.every((value, i) => Math.abs(value - expected[i]) <= 1e-6 * expected[i]))
+    const first = new Set(frames[0].map(([i]) => i))
+    for (const route of result.routes.filter((r) => !r.reason)) assert.ok(first.has(route.cells[0]))
+    const seen = new Uint8Array(field.length)
+    reachable(result.grid, width, (i) => { seen[i] = 1 })
+    assert.deepEqual(seen, reachable(result.grid, width))
+  }
 })

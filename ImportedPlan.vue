@@ -107,8 +107,8 @@ function download() {
             <polygon
               v-for="poly in f.parts"
               :points="poly.join(' ')"
-              :fill="selected === f.id ? '#d4ccff' : f.fixed ? '#c6d0db' : '#fff'"
-              :stroke="selected === f.id ? '#584ce0' : '#748094'"
+              :fill="selected === f.id ? '#b9cef4' : f.fixed ? '#c6d0db' : '#fff'"
+              :stroke="selected === f.id ? '#285fde' : '#748094'"
               :stroke-width="font * 0.1"
             />
             <text
@@ -135,13 +135,13 @@ function download() {
             v-if="route.points"
             :points="route.points.join(' ')"
             fill="none"
-            stroke="#584ce0"
+            stroke="#285fde"
             :stroke-width="font * 0.42"
             stroke-linejoin="round"
           />
           <template v-for="(pt, i) in [from, to]">
             <g v-if="pt" :transform="'translate(' + pt.join(' ') + ')'">
-              <circle :r="font" :fill="i ? '#008575' : '#584ce0'" />
+              <circle :r="font" :fill="i ? '#008575' : '#285fde'" />
               <text fill="white" text-anchor="middle" :font-size="font" dy=".35em">
                 {{ i ? '终' : '起' }}
               </text>
@@ -263,8 +263,8 @@ select {
   text-align: right;
 }
 .profiles [aria-pressed='true'] {
-  background: #efedff;
-  color: var(--purple);
+  background: var(--tint);
+  color: var(--accent);
 }
 [role='alert'] {
   color: #ae4629;

@@ -71,6 +71,7 @@ export const modes = {
   quality: '空间质量',
   crowd: '多人避让',
 }
+const routeColors = ['#345ee8', '#138ca5', '#1384c8', '#4c70da', '#346cd3', '#167dab', '#5264bd', '#117f98']
 export const colors = ['#5847db', '#008673', '#d85825', '#007bbf', '#ba3683', '#b27408', '#58688c', '#32842f']
 export const point = (i) => [(i % COLS) * STEP, Math.floor(i / COLS) * STEP]
 const at = (x, y) => y * COLS + x
@@ -395,7 +396,7 @@ export function solveRoutes(items, { scene, width, from, to, frequencies }, grid
           id: a + '/' + b,
           name,
           count,
-          color: colors[index],
+          color: routeColors[index],
           cells,
           points,
           reason,
@@ -491,9 +492,18 @@ function quality(result) {
 
 // Each trip contributes at most its frequency per cell, with a soft lateral falloff.
 // Never propagate through a wall or object. Radius 500 mm, orthogonal flood on free cells.
+// All routes start together. The final tenth lets heat diffuse at the endpoints.
+export const HEAT_TRAVEL = 0.9
 const heatCache = new WeakMap()
 export function traffic(result) {
   if (heatCache.has(result)) return heatCache.get(result)
+  const heat = buildTraffic(result)
+  heatCache.set(result, heat)
+  return heat
+}
+
+// Track the source path cell of each contribution only for animated playback.
+export function buildTraffic(result, visit) {
   const { grid, routes } = result
   const field = new Float32Array(size)
   let max = 0,
@@ -502,10 +512,20 @@ export function traffic(result) {
     if (route.reason) continue
     const steps = new Int16Array(size).fill(-1),
       queue = route.cells.slice()
-    for (const i of queue) steps[i] = 0
+    const origin = visit && new Uint32Array(size)
+    for (let k = 0; k < queue.length; k++) {
+      steps[queue[k]] = 0
+      if (origin) origin[queue[k]] = k
+    }
     for (let k = 0; k < queue.length; k++) {
       const i = queue[k]
-      field[i] += route.count * Math.exp(-(((steps[i] * STEP) / 50) ** 2) / 22)
+      const weight = route.count * Math.exp(-(((steps[i] * STEP) / 50) ** 2) / 22)
+      field[i] += weight
+      if (visit) {
+        const along = origin[i] / Math.max(1, route.cells.length - 1)
+        const progress = along * HEAT_TRAVEL + (steps[i] * STEP / 500) * (1 - HEAT_TRAVEL)
+        visit(i, weight, progress)
+      }
       if (field[i] > max) {
         max = field[i]
         peak = i
@@ -515,23 +535,22 @@ export function traffic(result) {
         const j = i + directions[dir]
         if (grid[j] <= 1 || steps[j] >= 0) continue
         steps[j] = steps[i] + 1
+        if (origin) origin[j] = origin[i]
         queue.push(j)
       }
     }
   }
   const [x, y] = peak < 0 ? [0, 0] : point(peak)
   const area = areaAt([x, y])
-  const heat = {
+  return {
     field,
     max,
     peak: peak < 0 ? null : { area, x, y },
     limit: result.heatMode === 'absolute' ? result.heatLimit : max,
   }
-  heatCache.set(result, heat)
-  return heat
 }
 
-export function reachable(grid, width) {
+export function reachable(grid, width, visit) {
   const seen = new Uint8Array(size),
     start = stand(grid, anchor([], 'entry'), width)
   if (start < 0) return seen
@@ -539,6 +558,7 @@ export function reachable(grid, width) {
   seen[start] = 1
   for (let k = 0; k < queue.length; k++) {
     const i = queue[k]
+    visit?.(i, k)
     for (const d of directions) {
       if (seen[i + d] || !allowed(grid, i, d, width / 2)) continue
       seen[i + d] = 1
