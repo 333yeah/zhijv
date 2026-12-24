@@ -1,10 +1,12 @@
 <script setup>
-import { ref } from 'vue'
+import { ref, shallowRef } from 'vue'
 import { Copy, FileUp, Check, ArrowRight } from '@lucide/vue'
 import { customSource, examplePlan, floorPrompt, parseFloorText } from './customPlan'
 
 const emit = defineEmits(['open'])
 const raw = ref('')
+const checked = shallowRef(null)
+const guide = ref()
 const input = ref(null)
 const message = ref('')
 const copied = ref('')
@@ -33,6 +35,7 @@ async function copy(kind) {
     copied.value = kind
   } catch {
     manual.value = text
+    guide.value.open = true
     promptBox.value.open = true
     const field = promptBox.value.querySelector('textarea')
     field.value = text
@@ -43,7 +46,8 @@ async function copy(kind) {
 function preview() {
   message.value = ''
   try {
-    emit('open', customSource(parseFloorText(raw.value)))
+    const source = customSource(parseFloorText(raw.value))
+    checked.value = { source, doc: JSON.parse(source.text) }
   } catch (e) {
     message.value = e.message
   }
@@ -63,8 +67,28 @@ async function chooseFile(e) {
 </script>
 <template>
   <section class="custom-import">
+    <template v-if="checked">
+      <strong>核对房间、尺寸和门洞</strong>
+      <svg class="verify" role="img" aria-label="导入户型预览" :viewBox="[-250,-250,checked.doc.width+500,checked.doc.height+500].join(' ')">
+        <g :stroke-width="checked.doc.thickness" stroke="currentColor" fill="none">
+          <rect :width="checked.doc.width" :height="checked.doc.height"/>
+          <path v-for="[x,y,u,v] in checked.doc.walls" :d="['M',x,y,'L',u,v].join(' ')"/>
+          <path v-for="[x,y,u,v] in checked.doc.doors" stroke="#9ad6bf" :d="['M',x,y,'L',u,v].join(' ')"/>
+        </g>
+        <text v-for="[label,x,y] in checked.doc.rooms" :x="x" :y="y" text-anchor="middle" :font-size="Math.max(checked.doc.width,checked.doc.height)/30">{{label}}</text>
+      </svg>
+      <p>{{checked.doc.width / 1000}} × {{checked.doc.height / 1000}} 米 · {{checked.doc.rooms.length}} 个房间标注 · {{checked.doc.doors.length}} 个门洞（绿色）</p>
+      <p>这里只核对墙和门的位置。若尺寸或房间有误，请返回修改原始数据。</p>
+      <div class="step">
+        <button @click="checked = null">返回修改</button>
+        <button class="primary" @click="emit('open', checked.source)">确认并开始设计<ArrowRight /></button>
+      </div>
+    </template>
+    <template v-else>
+    <details ref="guide">
+      <summary>只有户型图片？用外部 AI 转成图纸</summary>
     <div class="step">
-      <strong>1　把提示词和户型图发给自己的 AI</strong>
+      <strong>复制提示词，附上户型图</strong>
       <button @click="copy('prompt')">
         <Check v-if="copied === 'prompt'" /><Copy v-else />{{ copied === 'prompt' ? '已复制' : '复制提示词' }}
       </button>
@@ -77,8 +101,9 @@ async function chooseFile(e) {
       <summary>{{ manual ? '已选中文本，请手动复制' : '查看提示词与格式示例' }}</summary>
       <textarea aria-label="提示词" readonly :value="manual || floorPrompt" rows="6" />
     </details>
+    </details>
     <div class="step">
-      <strong>2　导入 AI 返回的 JSON</strong>
+      <strong>粘贴或选择户型 JSON</strong>
       <button @click="input.click()"><FileUp />选择文件</button>
       <input ref="input" hidden type="file" accept=".json,application/json" @change="chooseFile" />
     </div>
@@ -100,11 +125,13 @@ async function chooseFile(e) {
     <div class="step">
       <button v-if="!raw.trim()" @click="setInput(JSON.stringify(examplePlan, null, 2))">填入示例</button>
       <button v-else @click="setInput('')">清空输入</button>
-      <button class="primary" :disabled="!raw.trim()" @click="preview">导入并开始设计<ArrowRight /></button>
+      <button class="primary" :disabled="!raw.trim()" @click="preview">预览户型<ArrowRight /></button>
     </div>
+    </template>
   </section>
 </template>
 <style scoped>
+.verify { display:block; margin:16px auto; width:100%; height:clamp(150px, 32vh, 320px); }
 .step {
   display: flex;
   gap: 8px;

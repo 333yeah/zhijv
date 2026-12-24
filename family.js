@@ -103,7 +103,9 @@ export function simulateDay(people, rooms, grid, width, speed) {
       ready = trip.end + e.minutes * 600
       trip.ready = ready
       if (bath) free.set(e.room, ready)
-      if (ready > 864000) {
+      // A final bedtime is reached on arrival. Sleep normally continues past midnight.
+      const bedtime = e.action === '睡觉' && j === people[i].events.length - 1
+      if ((bedtime ? trip.end : ready) > 864000) {
         trip.reason = '跨日未完成'
         trip.wait = Math.min(trip.wait, 864000 - t)
         trip.delay = Math.min(trip.delay, 864000 - t - trip.wait)

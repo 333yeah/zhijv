@@ -8,7 +8,7 @@ import { locations, assignRooms, simulateDay, frameAt } from './family'
 import { draftDay } from './dayDraft'
 import { example, parseDay, demo, activities, checkDay } from './daySchedule'
 const props = defineProps(['items', 'grid', 'width', 'speed', 'plan'])
-const emit = defineEmits(['close', 'frame', 'routine'])
+const emit = defineEmits(['close', 'frame', 'routine', 'improve'])
 const text = ref(''),
   people = ref([]),
   error = ref(''),
@@ -344,7 +344,8 @@ const peak = computed(() => {
       <strong>累计等待 {{ duration(waiting) }} · {{ blocked }} 项未完成</strong>
       <p v-if="waiting">等待最集中的时段为 {{ peak }} 至 {{ peak + 1 }} 时，按请求发起时间统计。</p>
       <p v-else-if="!blocked">当天计划均可完成，未检测到排队。</p>
-      <button class="issue" v-for="e in report.issues" @click="jumpTo(e.t)">
+      <template v-for="e in report.issues">
+      <button class="issue" @click="jumpTo(e.t)">
         <small
           >{{ clock(e.t) }} · {{ e.name }} · {{ e.from?.name || '未匹配' }} →
           {{ e.to?.name || '未匹配' }}</small
@@ -356,6 +357,9 @@ const peak = computed(() => {
             .join(' · ')
         }}
       </button>
+      <button v-if="plan && (e.reason || e.delay) && !['已超出当天','跨日未完成'].includes(e.reason) && e.from?.xy && e.to?.xy && String(e.from.xy) !== String(e.to.xy)"
+        class="improve" @click="emit('improve', e)">试着改善这段路 →</button>
+      </template>
       <p v-if="report.issues.some((e) => e.wait)">可将洗漱时间错开，或改用另一间卫生间后再模拟。</p>
       <p v-if="blocked">核对上方受阻地点、房间标注和沿途家具净空。</p>
       <details>
@@ -375,6 +379,7 @@ const peak = computed(() => {
   </section>
 </template>
 <style scoped>
+.day button.improve { color:var(--accent); font-size:12px; margin-bottom:10px }
 .views {
   display: flex;
   padding: 4px;

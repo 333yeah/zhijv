@@ -8,6 +8,16 @@ import { validateIntent } from './floorIntent.js'
 import { floorIntent } from './agent.js'
 const source = customSource(examplePlan)
 const { plan } = source
+test('a relative move keeps the last selected furniture and direction or asks for clarification', () => {
+  const [sofa, bed] = plan.furniture
+  const last = [{ id: sofa.id, dx: -100, dy: 0 }]
+  const follow = (id, dx, moves = last) =>
+    validateIntent({ action: 'move', id, dx, dy: 0 }, plan, '再往同一个方向挪5厘米', moves)
+  assert.equal(follow(sofa.id, -50).dx, -50)
+  assert.throws(() => follow(bed.id, 50), /哪件家具/)
+  assert.throws(() => follow(sofa.id, 50), /方向/)
+  assert.throws(() => follow(sofa.id, -50, []), /哪件家具/)
+})
 const settings = { scene: 'daily', width: 650, view: 'routes', people: 4, interval: 0, speed: 1 }
 
 test('imported heat, entry flood and crowd use the actual plan grid', () => {

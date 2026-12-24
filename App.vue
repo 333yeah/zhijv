@@ -59,8 +59,15 @@ const workspace = ref(null)
 const floor = computed(() => floors.value[current.value - 1])
 const floorSimulation = ref(false)
 const pendingClose = ref(null)
+const closingSave = ref(null)
+const savingFloor = computed(() => closingSave.value ? floors.value[closingSave.value.value - 1] : floor.value)
+function saveAndClose() {
+  closingSave.value = pendingClose.value
+  pendingClose.value = null
+  openLibrary(false, true, true)
+}
 const projectOptions = computed(() => [
-  ...(sampleOpen.value ? [{ value: 0, label: '三居室方案' }] : []),
+  ...(sampleOpen.value ? [{ value: 0, label: '三居室 · 示例' }] : []),
   ...floors.value.map((tab, i) => ({value:i+1,label:tab.label})),
 ])
 function persist() {
@@ -166,6 +173,10 @@ const savedTitle = ref('')
 let saveTimer
 function savedPlan(title) {
   library.value = false
+  if (closingSave.value) {
+    closeTab(closingSave.value)
+    closingSave.value = null
+  }
   savedTitle.value = title
   clearTimeout(saveTimer)
   saveTimer = setTimeout(() => { savedTitle.value = '' }, 2400)
@@ -437,7 +448,7 @@ function evaluateDay(pool, items, schedule, signal) {
   })
 }
 
-async function send(text, fromComposer = false) {
+async function send(text, fromComposer = false, priority = settings.value.priority) {
   if (!text.trim() || busy.value) return
   busy.value = true
   job = { id: crypto.randomUUID(), controller: new AbortController() }
@@ -465,7 +476,7 @@ async function send(text, fromComposer = false) {
       {
         text,
         selected: selected.value,
-        simulation: { ...settings.value, dayRank: !!schedule, prefs:nextPrefs },
+        simulation: { ...settings.value, priority, dayRank: !!schedule, prefs:nextPrefs },
         requestId: job.id,
       },
       signal,
@@ -563,7 +574,7 @@ onMounted(() => action('state'))
       <button :disabled="workspace?.busy || busy" @click="openLibrary(false, true)" aria-label="打开方案库" title="打开方案库或导入户型"><FolderOpen /><b>打开</b></button>
       <button :disabled="!workspace?.canExport || workspace?.busy" @click="openLibrary(false,true,true)" title="保存方案"><Save/><b>保存</b></button>
       <button :disabled="!workspace?.canUndo" @click="workspace.undo()" title="撤销上一轮"><Undo2 /></button>
-      <button class="primary" :disabled="!workspace?.canExport" @click="workspace.download()" title="导出图纸"><Download />导出<span>图纸</span></button>
+      <button class="export-file" :disabled="!workspace?.canExport || workspace?.busy" @click="workspace.download()" title="导出图纸"><Download />导出<span>图纸</span></button>
     </div>
     <div v-else-if="current===0" class="actions">
       <button
@@ -581,7 +592,7 @@ onMounted(() => action('state'))
         <Undo2 />
       </button>
       <button :disabled="busy" @click="confirmReset = true" title="重置户型"><RotateCcw /></button>
-      <button class="primary" :disabled="busy" @click="action('export')" title="导出 OpenCalque 图纸">
+      <button class="export-file" :disabled="busy" @click="action('export')" title="导出 OpenCalque 图纸">
         <Download />导出<span>图纸</span>
       </button>
     </div>
@@ -620,7 +631,7 @@ onMounted(() => action('state'))
     <aside>
       <nav v-if="!simulation" class="side-tabs">
         <button :aria-pressed="!assets" @click="showAssets(false)"><MessageSquare />布局助手</button>
-        <button :aria-pressed="assets" @click="showAssets(true)"><Sofa />家具素材库</button>
+        <button :aria-pressed="assets" @click="showAssets(true)"><Sofa />添加家具</button>
       </nav>
       <div class="summary-bar" v-if="metrics && !simulation">
         <button @click="score" title="查看空间质量评分">
@@ -657,7 +668,7 @@ onMounted(() => action('state'))
         :routine="routine"
         :busy="busy"
         @family="family = true; picking = ''"
-        @optimize="showChat(); send(samples[0][1])"
+        @optimize="showChat(); send(samples[0][1], false, focus >= 0 ? focus : settings.priority)"
         :result="simulation"
         :compare="!!layout.previous && !busy"
         @compare="openLibrary(true)"
@@ -676,8 +687,8 @@ onMounted(() => action('state'))
           <div v-if="!layout.history.length && !pending" class="welcome">
             <h2>想调整哪里？</h2>
             <p>在图上选一件家具，或直接描述需求。你可以先预览，再决定是否应用。</p>
-            <h4>常用操作</h4>
-            <button v-for="[icon, label] in samples" :key="label" :disabled="busy" @click="send(label)">
+            <h4 v-if="!draft.trim()">常用操作</h4>
+            <button v-for="[icon, label] in (draft.trim() ? [] : samples)" :key="label" :disabled="busy" @click="send(label)">
               <component :is="icon" />{{ label }}<ArrowUpRight />
             </button>
           </div>
@@ -770,7 +781,7 @@ onMounted(() => action('state'))
             />
             <div>
               <button
-                v-if="layout.history.length"
+                v-if="layout.history.length && !draft.trim()"
                 class="quick-search"
                 :disabled="busy"
                 @click="send(samples[0][1])"
@@ -810,16 +821,16 @@ onMounted(() => action('state'))
     :saveMode="saveMode"
     :parseProject="parseProject"
     :settings="settings"
-    :floorDoc="saveMode && floor ? snapshot(floor) : null"
-    :floorName="floor?.label"
+    :floorDoc="saveMode && savingFloor ? snapshot(savingFloor) : null"
+    :floorName="savingFloor?.label"
     :sampleActive="current===0"
-    :prefs="saveMode && floor ? floor.state.prefs : prefs"
+    :prefs="saveMode && savingFloor ? savingFloor.state.prefs : prefs"
     @preferences="updatePrefs"
     @sample="openSample"
     @open="openFloor"
     @saved="savedPlan"
     @apply="apply"
-    @close="library = false"
+    @close="library = false; closingSave = null"
     @discard="discard"
   />
   <dialog ref="newProject" class="project-dialog" aria-labelledby="new-title"
@@ -843,20 +854,22 @@ onMounted(() => action('state'))
     </nav>
     <nav class="project-options" v-else-if="!entry">
       <button @click="importOpen = true; entry = '自定义户型'">
-        <FileUp /><span>自定义户型<small>粘贴或上传自己的户型 JSON</small></span><ChevronRight />
+        <FileUp /><span>用自己的户型<small>已有 JSON，或用外部 AI 转换户型图片</small></span><ChevronRight />
       </button>
       <button @click="entry = '预设户型'">
-        <LayoutTemplate /><span>预设户型<small>从一居室、两居室或三居室开始</small></span><ChevronRight />
+        <LayoutTemplate /><span>选一个相似户型<small>从一居室、两居室或三居室空房开始</small></span><ChevronRight />
       </button>
+      <button @click="newProject.close(); openLibrary(false,true)"><FolderOpen /><span>打开已有方案<small>本机保存的版本或 OpenCalque 图纸</small></span></button>
     </nav>
   </dialog>
   <div v-if="storageWarning" role="alert" class="saved-toast">{{ storageWarning }}</div>
   <div class="modal" v-if="pendingClose" @click.self="pendingClose=null">
     <section role="dialog" aria-label="关闭方案">
       <h3>关闭「{{ pendingClose.label }}」？</h3>
-      <p>本页草稿和未保存的修改会丢失。方案库里的副本会保留。</p>
+      <p>保存会将当前已应用的布局留在此浏览器。尚未应用的试摆不会保留。</p>
       <button @click="pendingClose=null">取消</button>
-      <button class="primary" @click="closeTab(pendingClose)">确认关闭</button>
+      <button @click="closeTab(pendingClose)">不保存关闭</button>
+      <button class="primary" @click="saveAndClose">保存并关闭</button>
     </section>
   </div>
   <div class="modal" v-if="confirmReset" @click.self="confirmReset = false">

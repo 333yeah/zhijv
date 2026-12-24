@@ -1,5 +1,6 @@
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
+import { parseEnv } from 'node:util'
 import { extname } from 'node:path'
 import { initial, exportPlan, selectable, restorePlan } from './drawing.js'
 import { change } from './layout.js'
@@ -198,4 +199,13 @@ export const server = createServer(async (req, res) => {
   res.setHeader('Content-Type', 'application/json')
   res.end(JSON.stringify(view(s)))
 })
-if (import.meta.main) server.listen(Number(process.env.PORT || 3000), process.env.HOST || '0.0.0.0')
+if (import.meta.main) {
+  // Node's --env-file normally lets an inherited shell key shadow the project key.
+  try {
+    const local = parseEnv(readFileSync('.env', 'utf8'))
+    if (local.DEEPSEEK_API_KEY?.trim()) process.env.DEEPSEEK_API_KEY = local.DEEPSEEK_API_KEY.trim()
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+  server.listen(Number(process.env.PORT || 3000), process.env.HOST || '0.0.0.0')
+}

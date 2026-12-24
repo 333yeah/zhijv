@@ -60,6 +60,14 @@ test('sample home reports blocked routes without teleporting', () => {
   assert.equal(tracks[0].events[1].from, tracks[0].home)
 })
 
+test('sleep continuing after midnight is not a blocked trip', () => {
+  const plan = customSource(presets[0]).plan
+  const rooms = locations({ plan })
+  const people = assignRooms(parseDay([{ ...demo()[0], events: ['22:30 睡觉 480'] }]), rooms)
+  const { tracks } = simulateDay(people, rooms, externalGrid(plan), 650, 1)
+  assert.equal(tracks[0].events[0].reason, undefined)
+})
+
 test('a late bathroom queue counts only the wait before midnight', () => {
   const plan = customSource(presets[0]).plan,
     grid = externalGrid(plan),

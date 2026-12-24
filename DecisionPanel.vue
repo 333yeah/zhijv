@@ -84,7 +84,7 @@ function feedback() {
     }
     update(next)
     if (next.people !== props.prefs.people || next.elder !== props.prefs.elder)
-      message.value = '本轮只调整排序。要重新布置，请回到布局助手。'
+      message.value = '本轮只调整排序。家具位置未改变。'
     text.value = ''
   } catch (e) {
     message.value = e.message
@@ -125,16 +125,20 @@ function feedback() {
       </TransitionGroup>
     </div>
     <div class="explain" aria-live="polite">{{ reason }}</div>
+    <details class="sort-only">
+      <summary>按偏好排序 · 仅比较现有方案</summary>
+      <p>只改变推荐顺序，不移动家具。{{ sample ? '要继续改动，请先应用选中的方案。' : '要改变摆位，请选择「继续调整」。' }}</p>
     <form class="feedback" @submit.prevent="feedback">
       <input
         v-model="text"
         maxlength="200"
         aria-label="调整候选偏好"
-        :placeholder="rows.length > 1 ? '说说偏好，如「喜欢第二套，床别靠窗」' : '记下偏好，如「床别靠窗」'"
+        :placeholder="rows.length > 1 ? '说说偏好，如「喜欢第二套，通行优先」' : '记下偏好，如「通行优先」'"
       />
       <button aria-label="按偏好重新排序" title="按偏好重新排序" :disabled="!text.trim()"><ArrowUp /></button>
     </form>
     <div role="status" v-if="message">{{ message }}</div>
+    </details>
     <details>
       <summary>如何比较</summary>
       只在本次候选中重排，点应用才会改图。有全天作息时先比较受阻和等待，再考虑专项通行目标与偏好。
@@ -240,6 +244,8 @@ function feedback() {
 .feedback button:hover:not(:disabled) {
   background: var(--accent);
 }
+.sort-only { margin:8px 0 }
+.sort-only p { font-size:12px; color:var(--muted) }
 .decision summary {
   cursor: pointer;
   font-size: 12px;

@@ -74,7 +74,7 @@ function choose(row) {
         :disabled="busy"
         @click="emit('optimize')"
       >
-        <Route />{{ result.floor ? '优化通行' : 'AI 优化通行' }}
+        <Route />{{ selected ? (result.floor ? '改善这段路' : '优先考虑这段路') : (result.floor ? '改善通行' : 'AI 改善通行') }}
       </button>
     </div>
   </div>

@@ -223,6 +223,8 @@ async function deepseek(messages, readOnly, signal, available = tools) {
       thinking: { type: 'disabled' },
     }),
   })
+  if (response.status === 401)
+    throw Error('DeepSeek 身份验证失败（401）。请检查服务端 DEEPSEEK_API_KEY 并重启服务。')
   if (!response.ok)
     throw Error('DeepSeek 请求失败（' + response.status + '），请检查服务端密钥、额度和模型配置')
   const msg = (await response.json()).choices?.[0]?.message

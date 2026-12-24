@@ -65,7 +65,7 @@ daily 日常，night 夜间如厕，party 聚餐，custom 自选路线。指定�
 用户明确要求的限制必须保留，lockedIds 不许动，onlyIds 仅限移动，maxMoveMm 单件最大位移，maxItems 最多移动件数。未指定的参数一律省略。禁止移动固定设施。
 若对象歧义、缺少必要信息或不能满足全部约束，直接用一句中文说明，不准虚构计算或声称已修改。`
 
-export function validateIntent(input, plan) {
+export function validateIntent(input, plan, text = '', lastMoves = []) {
   const bad = () => {
     throw Error('无法按这些条件执行，请确认房间、家具、通行宽度和位移限制。')
   }
@@ -120,6 +120,16 @@ export function validateIntent(input, plan) {
     bad()
   if (input.fromRoom != null || input.toRoom != null) {
     if (!plan.rooms[input.fromRoom] || !plan.rooms[input.toRoom] || input.fromRoom === input.toRoom) bad()
+  }
+  // A follow-up without an explicit subject must not silently move a different item.
+  const sameDirection = /同(?:一)?个?方向|原方向|刚才的方向/.test(text)
+  if (input.action === 'move' && (sameDirection || /再|继续|把它/.test(text)) &&
+      !plan.furniture.some(f => text.includes(f.name))) {
+    const last = lastMoves?.length === 1 && lastMoves[0]
+    if (!last || input.id !== last.id)
+      throw Error('请指明要继续移动哪件家具，例如「沙发再往左移 5 厘米」。')
+    if (sameDirection && (Math.sign(input.dx) !== Math.sign(last.dx) || Math.sign(input.dy) !== Math.sign(last.dy)))
+      throw Error('这次识别的方向与上次不同，请明确移动方向。')
   }
   return input
 }
