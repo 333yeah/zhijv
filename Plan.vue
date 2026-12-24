@@ -1,8 +1,10 @@
 <script setup>
+import SceneView from './SceneView.vue'
+import { layoutModel } from './scene/model'
 import ChoiceMenu from './ChoiceMenu.vue'
 import FamilyLayer from './FamilyLayer.vue'
 import FlowLayer from './FlowLayer.vue'
-import { modes, COLS, ROWS, STEP, traffic } from './simulation'
+import { simulate, modes, COLS, ROWS, STEP, traffic } from './simulation'
 import { ref, computed, onMounted, watch, toRaw, onUnmounted } from 'vue'
 import {
   Settings2,
@@ -40,7 +42,7 @@ import {
   wallNames,
 } from './layout'
 const props = defineProps([
-  'items',
+  'items', 'proposal',
   'selected',
   'changed',
   'analysis',
@@ -57,6 +59,31 @@ const paths = ref(null),
   labels = ref(true),
   zoom = ref(100),
   pan = ref([0, 0])
+const three=defineModel('three')
+const dismissed = ref(false)
+watch(() => props.proposal, () => { dismissed.value = false })
+const review=computed(()=>{
+  if(!three.value||dismissed.value||props.simulation||!props.proposal||!paths.value||props.placing)return null
+  const {items,settings}=props.proposal
+  const oldResult=simulate(props.items,settings)
+  return {before:layoutModel(paths.value.shell,props.items,oldResult.doors),oldResult,result:simulate(items,settings)}
+})
+function validateMove(id,x,y) {
+  try {
+    change(toRaw(props.items).filter(i=>!i.fixed),[{op:'move',id,x,y}])
+    return ''
+  } catch(e){return e.message}
+}
+function place3d(id,x,y){
+  if(props.busy||props.simulation||review.value)return
+  if(props.placing)emit('edit',{op:'add',key:props.placing,angle:props.angle,x,y})
+  else if(id)emit('edit',{op:'move',id,x,y})
+}
+function click3d(id,x,y){
+  if(props.placing)place3d('',x,y)
+  else if(!review.value)pick(id)
+}
+watch(three,on=>{if(on){cancel();setMode('')}})
 const current = computed(() => props.items.find((i) => i.id === props.selected))
 const mode = ref(''),
   first = ref(''),
@@ -106,7 +133,7 @@ watch(
 watch(
   () => props.analysis,
   (a) => {
-    if (a) setMode(a.mode, a.id, a.target)
+    if (a) {three.value=false;setMode(a.mode, a.id, a.target)}
   },
 )
 watch(
@@ -242,9 +269,9 @@ const replayId = ref(0)
 const duration = { routes: 2400, heat: 5800, stress: 2200, quality: 1800 }
 const phase = { routes: '绘制动线', heat: '累积人流', stress: '检测通行', quality: '检查使用区' }
 const heatAt = ref(null)
-let frame
+let animationFrame
 function skip() {
-  cancelAnimationFrame(frame)
+  cancelAnimationFrame(animationFrame)
   progress.value = 1
 }
 function replay() {
@@ -264,9 +291,9 @@ function replay() {
   function advance(time) {
     start ??= time
     progress.value = Math.min(1, (time - start) / ms)
-    if (progress.value < 1) frame = requestAnimationFrame(advance)
+    if (progress.value < 1) animationFrame = requestAnimationFrame(advance)
   }
-  frame = requestAnimationFrame(advance)
+  animationFrame = requestAnimationFrame(advance)
 }
 watch(() => props.simulation, (result) => {
   const autoplay = result?.view === 'routes' ? props.motion : !matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -322,6 +349,11 @@ function drop(e) {
 </script>
 <template>
   <section class="canvas" :class="{ analyzing: mode, simulating: simulation, picking }">
+    <SceneView v-model="three" :plan="paths?.shell" :items="review ? proposal.items : items"
+      :review="review" @dismiss="dismissed = true" :result="simulation" :frame="family ? props.frame : null" :focus="focus"
+      :progress="progress" :replay="replayId" :motion="motion" :selected="review ? '' : selected"
+      :editable="!busy" :placing="placing" :validate="validateMove"
+      @pick="click3d" @place="place3d" @drop="(_,x,y)=>placing && place3d('',x,y)" />
     <template v-if="simulation">
       <div v-if="!family" class="flow-tabs">
         <button
@@ -338,8 +370,7 @@ function drop(e) {
         </button>
       </div>
     </template>
-    <template v-else>
-      <div class="legend"><span class="floor">1F</span> 平面布局 <i /> {{ items.length }} 件家具及设施</div>
+    <template v-else-if="!three">
       <div class="tags" v-if="!placing">
         <button
           title="测量距离"
@@ -362,7 +393,7 @@ function drop(e) {
       </div>
     </template>
     <div
-      ref="canvas"
+      v-if="!three" ref="canvas"
       class="drawing"
       @dragover.prevent="hoverAsset"
       @drop.prevent="drop"
@@ -578,13 +609,13 @@ function drop(e) {
       <button title="关闭分析" @click="setMode('')"><X /></button>
     </div>
     <template v-else>
-      <div class="toolbar" v-show="!placing && !ghost">
+      <div class="toolbar" v-if="!three && !placing && !ghost">
         <button title="缩小" @click="scale(zoom - 10)"><Minus /></button>
         <button title="恢复比例" @click="scale(100)">{{ zoom }}%</button>
         <button title="放大" @click="scale(zoom + 10)"><Plus /></button><i />
         <button title="适合画布" @click="scale(100)"><Maximize /></button>
       </div>
-      <div class="selected" v-if="current && !placing && !ghost">
+      <div class="selected" v-if="current && !placing && !ghost && !review">
         <Scan />{{ describe(current).room }} · {{ objects[current.key][0] }}
         <small>{{ current.fixed ? '固定设施' : current.angle + '°' }}</small>
         <template v-if="!current.fixed">
@@ -603,10 +634,10 @@ function drop(e) {
           <X />
         </button>
       </div>
-      <span class="hint" v-else-if="!ghost && !placing"
+      <span class="hint" v-else-if="!three && !ghost && !placing"
         ><MousePointer2 />{{ zoom > 100 ? '拖动画布平移' : family ? (props.frame.overview ? '在右侧选择时段查看热度' : '拖动时间轴查看家庭活动') : '拖动家具摆放，点击可旋转或移除' }}</span
       >
-      <small class="unit" v-if="!ghost && !placing">单位 mm</small>
+      <small class="unit" v-if="!three && !ghost && !placing">单位 mm</small>
     </template>
   </section>
 </template>

@@ -85,6 +85,7 @@ watch([frame, heat, overview], ([rows, result, isMap]) => {
   const dots = rows.filter((r) => r.xy)
   emit('frame', {
     heat: result,
+    hour: isMap ? null : now.value / 36000,
     overview: isMap,
     dots: isMap
       ? []

@@ -1,4 +1,6 @@
 <script setup>
+import SceneView from './SceneView.vue'
+import { layoutModel } from './scene/model'
 import DecisionPanel from './DecisionPanel.vue'
 import PreferenceTags from './PreferenceTags.vue'
 import { learn, labels, preferences } from './preferences'
@@ -16,7 +18,7 @@ import { floorSymbol } from './floorSymbols'
 import ChoiceMenu from './ChoiceMenu.vue'
 import { computed, ref, shallowRef, watch, onMounted, onUnmounted, toRaw } from 'vue'
 import { Route, Send, RotateCcw, X } from '@lucide/vue'
-import { externalGrid } from './external'
+import { externalGrid, moveInPlan } from './external'
 import { envelope } from './geometry'
 import { updatedDocument, placeRectangle } from './customPlan'
 import { modes, scenarios, traffic } from './simulation'
@@ -70,12 +72,13 @@ const symbols = computed(() =>
 onMounted(async () => {
   paths.value = await (await fetch('/plan.json')).json()
 })
-function dropAsset(e) {
+function dropAsset(e,x,y) {
   const key = e.dataTransfer.getData('text/plain')
   if (!props.source.custom || simulating.value || busy.value || trial.value || !Object.hasOwn(catalog, key))
     return
   if (asset.value !== key) setAsset(key)
-  pick(e)
+  if(three.value)pickAt(x,y)
+  else pick(e)
 }
 function clickPiece(e, f) {
   if (simulating.value || busy.value || trial.value || asset.value || f.fixed) return
@@ -168,6 +171,32 @@ const empty = computed(
       custom: '请在图上选取两个不同的点。',
     })[settings.value.scene],
 )
+const three=ref(false)
+const showReview = ref(true)
+watch(() => settings.value.view, () => { showReview.value = false })
+watch(candidate, () => { showReview.value = true })
+const review=computed(()=>{
+  if(!three.value||!showReview.value||!candidate.value||family.value)return null
+  return {before:layoutModel(original.value),oldResult:simulateFloor(original.value,settings.value),result:result.value}
+})
+function validateMove(id,x,y){
+  try{
+    moveInPlan(original.value,id,x,y)
+    return ''
+  }catch(e){return e.message}
+}
+function move3d(id,x,y){
+  if(busy.value||trial.value||simulating.value)return
+  try{commit(moveInPlan(original.value,id,x,y))}
+  catch(e){error.value=e.message}
+}
+function click3d(id,x,y){
+  if(mode.value)pickAt(x,y)
+  else if(!busy.value&&!trial.value&&!simulating.value){
+    if(original.value.furniture.find(f=>f.id===id)?.fixed)return
+    select(id===selected.value?'':id)
+  }
+}
 const progress = ref(1)
 const replayId = ref(0)
 const motion = ref(!matchMedia('(prefers-reduced-motion: reduce)').matches)
@@ -259,6 +288,10 @@ function pick(e) {
   const { x, y } = new DOMPoint(e.clientX, e.clientY).matrixTransform(
     e.currentTarget.getScreenCTM().inverse(),
   )
+  pickAt(x,y)
+}
+function pickAt(x,y) {
+  if (busy.value || trial.value || !mode.value) return
   if (x < 0 || x > plan.value.width || y < 0 || y > plan.value.height) {
     error.value = '请在外墙范围内选点'
     return
@@ -482,7 +515,11 @@ defineExpose({
 </script>
 <template>
   <main class="external-grid" @click.capture="drag.guard">
-    <div class="paper">
+    <div class="paper" :class="{spatial:three}">
+      <SceneView v-model="three" :plan="plan" :result="simulating ? result : null" :review="review"
+        :frame="family ? dayFrame : null" :progress="progress" :replay="replayId" :focus="focus"
+        :motion="motion" :selected="selected" :editable="!busy&&!trial" :placing="mode"
+        :validate="validateMove" @place="move3d" @pick="click3d" @drop="dropAsset" />
       <nav v-if="simulating && !family" class="choices layers">
         <button v-for="(label, k) in modes" :aria-pressed="settings.view === k" @click="settings.view = k">
           {{ label }}
@@ -490,7 +527,7 @@ defineExpose({
       </nav>
       <svg
         :class="{ editable: !trial && !busy && !simulating }"
-        ref="canvas"
+        v-if="!three" ref="canvas"
         :viewBox="viewBox"
         @click="pick"
         @drop.prevent="dropAsset"
@@ -729,7 +766,7 @@ defineExpose({
         </div>
         <Furniture
           v-if="source.custom"
-          direct
+          :direct="!three"
           @grab="drag.start"
           :placing="asset"
           :angle="angle"
@@ -800,6 +837,10 @@ defineExpose({
   align-items: center;
   justify-content: center;
 }
+.paper .layers {z-index:1}
+.spatial .layers{position:absolute;top:12px}
+.spatial .play{position:absolute;bottom:16px;background:white;border-radius:10px;padding:4px 10px;z-index:1}
+@media(max-width:800px){.spatial .layers{top:0}.spatial .play{bottom:2px}}
 .paper > svg {
   width: 100%;
   flex: 1;

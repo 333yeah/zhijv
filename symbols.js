@@ -2,6 +2,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { house, initial, cli } from './drawing.js'
 import { catalog, nodeFor, offset } from './layout.js'
+import { readFloor } from './openplan.js'
 import { doorSpecs } from './spatial.js'
 const backdrop = Object.values(house.nodes).filter(
   (n) =>
@@ -13,6 +14,7 @@ const backdrop = Object.values(house.nodes).filter(
 const render = (nodes) =>
   cli({ ...house, nodes: Object.fromEntries([house.nodes.page_1, ...nodes].map((n) => [n.id, n])) })
 const paths = {
+  shell: { ...readFloor(house), furniture: [] },
   base: render(backdrop).replaceAll('fill="#ffffff" stroke="#ffffff"', 'fill="#394554" stroke="#394554"'),
 }
 // The simulation draws the movable leaves. Keep the CAD opening and swing arcs.

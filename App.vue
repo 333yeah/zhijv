@@ -45,6 +45,7 @@ import SimulationPanel from './SimulationPanel.vue'
 import { buildGrid, options, simulate, scenarios } from './simulation'
 import { doorStates } from './spatial'
 import { describe, objects } from './layout'
+const sample3d = ref(false)
 const newProject = ref(null)
 const entry = ref('')
 const storageWarning = ref('')
@@ -508,7 +509,8 @@ async function send(text, fromComposer = false) {
           if (proposal && steps.value.some(s=>s.tool==='optimize_layout')) prefs.value = nextPrefs
           if (proposal) setPreview(trial || null)
           if (trial) {
-            openLibrary()
+            if (sample3d.value) showSimulation(false)
+            else openLibrary()
             const rows = trial.optimization?.alternatives || [{ name: 'AI 试摆', items: trial.items }]
             remember([
               ...rows.map((row) => ({
@@ -593,8 +595,9 @@ onMounted(() => action('state'))
     <button @click="openSample">返回三居室样板房</button>
   </section>
   <main v-else>
-    <Plan
+    <Plan v-model:three="sample3d"
       :items="layout.items"
+      :proposal="preview"
       :busy="busy"
       :placing="placing"
       :angle="angle"
