@@ -59,6 +59,7 @@ export function readPreview(raw, session, items) {
       )
     if (!validItems(preview.items)) return null
     preview.settings = options(preview.settings)
+    if (preview.analysisSettings) preview.analysisSettings = options(preview.analysisSettings)
     const run = preview.optimization
     if (run) {
       if (
@@ -121,4 +122,17 @@ export function recordVersions(storage, entries) {
   )
     rows.pop()
   if (rows.length) storage.setItem(versionsKey, JSON.stringify([...rows, ...prior].slice(0, 40)))
+}
+
+// Letter labels survive preference re-ranking. Ordinals follow the visible order.
+export function conversationBase(preview, text) {
+  if (!preview || /(?:基于|从|查看|量|测|分析|用|回到|改回)?原图|已应用的?布局/.test(text)) return
+  const rows = preview.optimization?.alternatives || [preview]
+  const letter = text.match(/方案\s*([ABC])|([ABC])\s*方案/i)
+  const ordinal = text.match(/第([一二两三123])(?:套|个|版|号)(?:方案|候选|布局|$)/)
+  if (!letter && !ordinal) return preview
+  const index = ordinal && ({一:0,二:1,两:1,三:2}[ordinal[1]] ?? Number(ordinal[1])-1)
+  const row = ordinal ? rows[index] : rows.find((r,i)=>'ABC'[r.order ?? i]===(letter[1]||letter[2]).toUpperCase())
+  if (!row) throw Error('没有这套试摆，请先选择现有候选。')
+  return row
 }

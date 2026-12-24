@@ -1,4 +1,12 @@
 <script setup>
+import HabitPanel from './HabitPanel.vue'
+import { effectivePreferences, rememberChoice } from './habitStore'
+import { runAgentPlan } from './planner'
+import { differences } from './spatialMemory'
+import TaskProgress from './TaskProgress.vue'
+import Verification from './Verification.vue'
+import { bindCreated, requirements, verifyRequirements, verificationText } from './validator'
+import { entities, rememberChanges, resolveReference } from './spatialMemory'
 import SceneView from './SceneView.vue'
 import { layoutModel } from './scene/model'
 import DecisionPanel from './DecisionPanel.vue'
@@ -23,7 +31,7 @@ import { envelope } from './geometry'
 import { updatedDocument, placeRectangle } from './customPlan'
 import { modes, scenarios, traffic } from './simulation'
 import { crowd } from './crowd'
-import { centerOf, floorTrips, simulateFloor, floorMove, floorStats } from './floorSimulation'
+import { centerOf, floorTrips, simulateFloor, floorStats } from './floorSimulation'
 import { basicHomeItems, standardItems, roomBounds } from './furnish'
 import { validateIntent } from './floorIntent'
 import FamilyLayer from './FamilyLayer.vue'
@@ -39,12 +47,22 @@ const baseline = computed(() => guidance.value && simulateFloor(original.value, 
 const committed = shallowRef(state.plan || toRaw(props.source.plan))
 const history = shallowRef(state.history || [])
 const previous = computed(() => history.value.at(-1))
+const appliedMemory = shallowRef(state.memory || {})
+const memory = computed(()=>previous.value?.memory || appliedMemory.value)
 const original = computed(() => previous.value?.plan || committed.value)
 const assets = ref(false)
 const controls = ref()
 const lastIndex = ref(state.lastIndex ?? 0)
+function nextMemory(next) {
+  const m = rememberChanges(memory.value,original.value,next)
+  const pair = candidate.value?.pair
+  if(pair?.every(id=>next.furniture.some(i=>i.id===id))) m.pair=pair
+  return m
+}
 function continueTrial() {
   history.value = [...history.value, {
+    memory:nextMemory(candidate.value.plan),
+    rules:bindCreated(trial.value.rules,original.value,candidate.value.plan),
     plan: candidate.value.plan, trial: trial.value, index: index.value,
     settings: JSON.parse(JSON.stringify(settings.value)), guidance: guidance.value, simulating: simulating.value,
   }]
@@ -123,7 +141,7 @@ function dropAsset(e,x,y) {
   else pick(e)
 }
 function clickPiece(e, f) {
-  if (previous.value || simulating.value || busy.value || trial.value || asset.value || f.fixed) return
+  if (simulating.value || busy.value || trial.value || asset.value || f.fixed) return
   e.stopPropagation()
   select(selected.value === f.id ? '' : f.id)
 }
@@ -162,11 +180,12 @@ function submitOnEnter(event) {
   event.preventDefault()
   ask()
 }
+const taskEvents = ref([])
 const trial = shallowRef(state.trial || null)
 const index = ref(state.index || 0)
 const recommendedIndex = computed(() => {
   const rows = trial.value?.alternatives
-  return rows ? rows.indexOf(ordered(rows, prefs.value)[0]) : 0
+  return rows ? rows.indexOf(ordered(rows, effectivePreferences(prefs.value))[0]) : 0
 })
 const candidate = computed(() => trial.value?.alternatives[index.value])
 watch([trial, busy, assets, simulating, history], () => controls.value?.scrollTo(0, 0), { flush: 'post' })
@@ -236,7 +255,7 @@ function move3d(id,x,y){
 }
 function click3d(id,x,y){
   if(mode.value)pickAt(x,y)
-  else if(!previous.value&&!busy.value&&!trial.value&&!simulating.value){
+  else if(!busy.value&&!trial.value&&!simulating.value){
     if(original.value.furniture.find(f=>f.id===id)?.fixed)return
     select(id===selected.value?'':id)
   }
@@ -278,13 +297,23 @@ watch(
   { immediate: true },
 )
 function discard() {
+  taskEvents.value = []
   guidance.value = null
   trial.value = null
   index.value = 0
   retryText.value = error.value = note.value = ''
 }
 function commit(next) {
-  stack.value = [...stack.value.slice(-29), committed.value]
+  if (trial.value) {
+    const result = verifyRequirements(original.value,next,trial.value.rules,trial.value.settings)
+    if (!result.passed) {
+      error.value = verificationText(result)
+      return
+    }
+  }
+  if (trial.value) rememberChoice(prefs.value,candidate.value,trial.value.alternatives)
+  stack.value = [...stack.value.slice(-29), {plan:committed.value,memory:appliedMemory.value}]
+  appliedMemory.value = nextMemory(next)
   history.value = []
   committed.value = next
   discard()
@@ -292,7 +321,8 @@ function commit(next) {
 }
 function undo() {
   select('')
-  committed.value = stack.value.at(-1)
+  committed.value = stack.value.at(-1).plan
+  appliedMemory.value = stack.value.at(-1).memory
   stack.value = stack.value.slice(0, -1)
   discard()
 }
@@ -370,7 +400,7 @@ watch(simulating, () => { select(''); assets.value=false; family.value=false })
 onUnmounted(() => {
   Object.assign(state, {
     plan: committed.value, history: history.value, lastIndex: lastIndex.value,
-    stack: stack.value,
+    stack: stack.value, memory:appliedMemory.value,
     query: query.value,
     settings: settings.value,
     trial: trial.value,
@@ -380,8 +410,20 @@ onUnmounted(() => {
   skip()
   stop()
 })
-function show(run) {
+function show(run, rules) {
   stop()
+  run.rules = rules
+  run.settings = JSON.parse(JSON.stringify(settings.value))
+  const rejected = []
+  run.alternatives = run.alternatives.filter(row=>{
+    row.verification = verifyRequirements(original.value,row.plan,rules,run.settings)
+    if (!row.verification.passed) rejected.push(row.verification)
+    return row.verification.passed
+  })
+  if (!run.alternatives.length && rejected.length) {
+    error.value = '没有候选通过本轮需求核验。'+verificationText(rejected[0])
+    return
+  }
   if (!run.alternatives.length) {
     if (guidance.value && run.original && !run.day?.rejected && run.tested) {
       const { passed, total, warnings } = run.original
@@ -409,7 +451,9 @@ function show(run) {
   trial.value = run
   index.value = 0
 }
-function optimize(limits = {}, info = null, request = '', local = false, routeLabel = '') {
+function optimize(limits = {}, info = null, request = '', local = false, routeLabel = '', rules = requirements('',original.value,{},previous.value?.rules)) {
+  const locks = rules.filter(r=>r.type==='lock' && !r.soft && r.id).map(r=>r.id)
+  if (locks.length && limits.action!=='furnish') limits = {...limits,lockedIds:[...new Set([...(limits.lockedIds || []),...locks])]}
   discard()
   retryText.value = request
   guidance.value = info
@@ -431,7 +475,7 @@ function optimize(limits = {}, info = null, request = '', local = false, routeLa
         if (!data.result.alternatives.length)
           data.result.blocked = '「' + (routeLabel || route.name) + '」' + (data.result.blocked || '未找到更好的摆法，已保留当前布局。')
       }
-      show(data.result)
+      show(data.result,rules)
     }
     else if (data.checked) note.value = '正在按家庭作息复测第 ' + data.checked + ' 套…'
     else note.value = (data.retry ? '正在调整选配家具，复测第 ' : '正在试摆第 ') + data.tested + ' 套…'
@@ -443,13 +487,19 @@ function optimize(limits = {}, info = null, request = '', local = false, routeLa
     }
   }
   job.postMessage({
-    plan: original.value, routine: routine.value, custom: !!props.source.custom, prefs: prefs.value,
+    plan: original.value, routine: routine.value, custom: !!props.source.custom, prefs: effectivePreferences(prefs.value,request),
     settings: JSON.parse(JSON.stringify(settings.value)), limits, request, local,
   })
 }
 async function ask() {
   const text = query.value.trim()
   if (!text || busy.value) return
+  const reference = resolveReference(text,entities(original.value),selected.value,memory.value)
+  if (reference.error) {
+    error.value = reference.error
+    return
+  }
+  const rules = requirements(text,original.value,reference,previous.value?.rules)
   query.value = ''
   discard()
   retryText.value = text
@@ -462,25 +512,27 @@ async function ask() {
   const basic = blank.value && basicHomeItems(original.value, text)
   function fallback() {
     updatePrefs(learn(prefs.value,text))
-    optimize({ action: 'furnish', items: basic }, null, text, true)
+    optimize({ action: 'furnish', items: basic }, null, text, true, '', rules)
   }
   try {
     const nextPrefs = learn(prefs.value,text)
     const context = {
+      reference, requirements:rules,
+      catalog: props.source.custom ? Object.entries(catalog).map(([k,[name,,w,h]])=>[k,name,w,h]) : undefined,
       recentTrials: history.value.slice(-3).map(({ trial, index }) => ({
         request: trial.request,
         chosen: 'ABC'[index],
         moves: trial.alternatives[index].moves?.slice(0, 3),
       })),
-      preferences: labels(nextPrefs).map(([,label])=>label),
+      preferences: labels(effectivePreferences(nextPrefs,text)).map(([,label])=>label),
       scene: settings.value.scene,
       width: settings.value.width,
       canFurnish: !!props.source.custom,
       rooms: rooms.map((r, i) => {
         const [l, t, u, v] = roomBounds(original.value, r)
-        return [i, r.name, { widthMm: u - l, depthMm: v - t }]
+        return [i, r.name, { box:[l,t,u,v], widthMm: u - l, depthMm: v - t }]
       }),
-      furniture: furniture.map((f) => ({ id: f.id, name: f.name, fixed: f.fixed, center: center(f) })),
+      furniture: furniture.map((f) => ({ id: f.id, name: f.name, fixed: f.fixed, center: center(f),box:envelope(f.parts) })),
     }
     const key = goalFor(text)
     if (key) {
@@ -490,26 +542,29 @@ async function ask() {
       context.review = {scene, width, blank:blank.value, routes:routeFacts(measured)}
       note.value = '正在核对' + goals[key].title + '资料与本户型路线…'
     }
-    const response = await fetch('/floor-chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: job.signal,
-      body: JSON.stringify({ session: sessionStorage.zhijv, text, context }),
-    })
-    const data = await response.json()
+    async function requestPlan(repair) {
+      const response = await fetch('/floor-chat', {
+        method:'POST', headers:{'Content-Type':'application/json'},signal:job.signal,
+        body:JSON.stringify({session:sessionStorage.zhijv,text,context:{...context,repair}}),
+      })
+      const data = await response.json()
+      job.signal.throwIfAborted()
+      if(response.status===404) throw Error('当前服务尚未加载自定义户型助手，请切换至新版服务。')
+      if(data.error) throw Error(data.error)
+      return data
+    }
+    const data = await requestPlan()
     if (job !== controller) return
     controller = null
     busy.value = false
     note.value = ''
-    if (response.status === 404) throw Error('当前服务尚未加载自定义户型助手，请切换至新版服务。')
-    if (data.error) throw Error(data.error)
-    if (basic && !data.notice && data.intent?.action !== 'furnish') return fallback()
+    if (basic && !data.notice && !['furnish','plan'].includes(data.intent?.action)) return fallback()
     if (data.notice) {
       note.value = data.notice
       return
     }
-    const intent = validateIntent(data.intent, original.value, text, context.recentTrials.at(-1)?.moves)
-    if (['optimize','furnish'].includes(intent.action)) updatePrefs(learn({...prefs.value,...data.prefs},text))
+    const intent = validateIntent(data.intent, original.value, text, memory.value.last, reference)
+    if (['optimize','furnish','plan','move'].includes(intent.action)) updatePrefs(learn({...prefs.value,...data.prefs},text))
     const next = JSON.parse(JSON.stringify(settings.value))
     for (const k of ['scene', 'view', 'width', 'people', 'speed', 'interval'])
       if (intent[k] != null) next[k] = intent[k]
@@ -533,22 +588,42 @@ async function ask() {
         info.width = next.width
         info.route = context.review.routes[info.focus]?.name
       }
-      optimize(intent, info, text)
+      optimize(intent, info, text, false, '', rules)
     }
-    else if (intent.action === 'move') {
-      const { id, dx, dy } = intent
-      const moved = floorMove(original.value, id, dx, dy)
-      show({
-        tested: 1,
-        original: floorStats(result.value),
-        alternatives: [
-          {
-            plan: moved,
-            stats: floorStats(simulateFloor(moved, next)),
-            moves: [{ id, name: furniture.find((f) => f.id === id).name, dx, dy }],
-          },
-        ],
+    else if (intent.action === 'plan' || intent.action === 'move') {
+      controller = job
+      busy.value = true
+      const steps = intent.steps || [{op:'move',id:intent.id,dx:intent.dx,dy:intent.dy}]
+      const run = await runAgentPlan({
+        base:original.value,steps,rules,reference,settings:next,custom:!!props.source.custom,
+        text,signal:job.signal,emit:event=>{taskEvents.value.push(event)},
+        replan: async feedback=>{
+          const retry=await requestPlan(feedback)
+          if(retry.intent?.action==='plan') return retry.intent.steps
+        },
       })
+      if(job!==controller)return
+      controller=null
+      busy.value=false
+      const pair=run.measurements.at(-1)
+      if(!run.actions.length){
+        if(pair){
+          const updated={...memory.value,pair:[pair.id,pair.target]}
+          if(previous.value) previous.value.memory=updated
+          else appliedMemory.value=updated
+        }
+        note.value=run.notes.join('。') || verificationText(run.verification)
+        retryText.value=''
+        if(run.simulation) simulating.value=true
+        return
+      }
+      const changed=differences(entities(original.value),entities(run.plan))
+      const moves=changed.filter(m=>m.op==='change').map(m=>({...m,name:furniture.find(f=>f.id===m.id)?.name}))
+      show({
+        trace:run.trace,notes:run.notes, tested:run.attempt+1, original:floorStats(result.value),
+        alternatives:[{plan:run.plan,stats:floorStats(run.simulation),moves,changed:changed.map(i=>i.id),
+          pair:pair&&[pair.id,pair.target]}],
+      },rules)
     }
   } catch (e) {
     if (job.signal.aborted) return
@@ -716,7 +791,8 @@ defineExpose({
       <button v-if="simulating && !busy && !trial" class="day-entry" @click="mode='';family=true">家庭的一天 <span>24 小时模拟 →</span></button>
       <template v-if="!trial && !busy && !assets">
         <h3>{{ previous ? '基于方案 ' + 'ABC'[previous.index] + ' 继续调整' : blank ? '想怎么布置这个家？' : '哪里住起来不方便？' }}</h3>
-        <p v-if="previous">正在试摆，应用后才会改动原图。发送时会带上最近三轮试摆需求和移动摘要。</p>
+        <p v-if="previous">正在试摆，应用后才会改动原图。已保留本方案的操作对象和持续约束。</p>
+        <HabitPanel :prefs="prefs" :disabled="busy"/>
         <details v-if="labels(prefs).length" class="prefs">
           <summary>本图偏好 · {{ labels(prefs).length }} 项</summary>
           <PreferenceTags :prefs="prefs" @change="updatePrefs"/>
@@ -725,6 +801,9 @@ defineExpose({
       <p v-if="busy && retryText">{{ retryText }}</p>
       <h3 v-if="trial">{{ index < 0 ? (previous ? '上一轮布局' : '原图') : '方案 ' + 'ABC'[index] + ' · 尚未应用' }}</h3>
       <p v-if="trial?.request">{{ trial.request }}</p>
+      <TaskProgress :events="trial?.trace || taskEvents" :busy="busy" />
+      <p v-for="line in trial?.notes">{{line}}</p>
+      <Verification :result="candidate?.verification" />
       <p v-if="trial?.route && candidate">重点路线 · {{ trial.route.name }}　{{ trial.route.before }} → {{ result.routes[trial.route.index]?.meters }} m</p>
       <p role="alert" v-if="error">{{ error }}</p>
       <p role="status" v-if="note">{{ note }}</p>
@@ -740,7 +819,7 @@ defineExpose({
           </div>
         </template>
         <template v-else>
-          <strong>移动预览</strong>
+          <strong>{{ trial.trace ? "调整预览" : "移动预览" }}</strong>
           <div class="choices">
             <button :aria-pressed="index === -1" @click="index = -1">{{ previous ? '上轮' : '原图' }}</button>
             <button :aria-pressed="index === 0" @click="index = 0">移动后</button>
@@ -816,7 +895,7 @@ defineExpose({
           </template>
         </div>
       </template>
-      <template v-if="!simulating && !trial && !busy && !previous">
+      <template v-if="!simulating && !trial && !busy">
         <details v-if="!assets && !blank" class="object-list" :open="!!picked">
           <summary>{{ picked ? picked.name : '选择图上已有家具' }}</summary>
         <ChoiceMenu
@@ -833,7 +912,7 @@ defineExpose({
             })),
           ]"
         />
-        <div v-if="source.custom" class="choices">
+        <div v-if="source.custom && !previous" class="choices">
           <template v-if="picked">
             <button @click="editPicked(true)">旋转 90°</button>
             <button @click="editPicked(false)">移除所选</button>
@@ -841,7 +920,7 @@ defineExpose({
         </div>
         </details>
         <Furniture
-          v-if="source.custom && assets"
+          v-if="source.custom && assets && !previous"
           :direct="!three"
           @grab="drag.start"
           :placing="asset"

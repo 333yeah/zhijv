@@ -1001,3 +1001,12 @@ header.multi .project-switch .choice-toggle { border-color: transparent; font-we
   header.multi .actions button { padding-inline: 4px; }
 }
 .empty-workspace { display: flex; flex-direction: column; gap: 10px; align-items: center; justify-content: center; min-height: 75dvh; }
+.draft-tools {
+  display:flex;
+  align-items:center;
+  gap:10px;
+  font-size:12px;
+  margin:6px 0;
+}
+.draft-tools span { flex:1; color:var(--accent); }
+.draft-tools button { font-size:inherit; text-decoration:underline; }

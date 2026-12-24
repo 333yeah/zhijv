@@ -1,4 +1,7 @@
 <script setup>
+import TaskProgress from './TaskProgress.vue'
+import HabitPanel from './HabitPanel.vue'
+import { effectivePreferences, rememberChoice } from './habitStore'
 import { recommendation as describeRun } from './optimizationReport.js'
 import PreferenceTags from './PreferenceTags.vue'
 import { preferences, learn } from './preferences'
@@ -38,7 +41,7 @@ import { presets } from './floorPresets'
 import { customSource } from './customPlan'
 import CustomImport from './CustomImport.vue'
 import Furniture from './Furniture.vue'
-import { recoveryKey, changedIds, previewKey, readPreview, recordVersions } from './projects'
+import { conversationBase, recoveryKey, changedIds, previewKey, readPreview, recordVersions } from './projects'
 import Library from './Library.vue'
 import Plan from './Plan.vue'
 import SimulationPanel from './SimulationPanel.vue'
@@ -127,8 +130,9 @@ function updatePrefs(next) {
   const run = preview.value?.optimization
   if (!run?.alternatives[0]?.metrics) return
   const rows = run.alternatives.map((r,i)=>({...r,order:r.order ?? i})).sort((a,b)=>a.order-b.order)
-  const alternatives = ordered(rows,next).map((r,i)=>({...r,name:i?'备选 '+i:'推荐方案'}))
-  setPreview({...preview.value, items:alternatives[0].items, optimization:{...run,alternatives}})
+  const alternatives = ordered(rows,effectivePreferences(next)).map((r,i)=>({...r,name:i?'备选 '+i:'推荐方案'}))
+  const {candidateId,items,verification} = alternatives[0]
+  setPreview({...preview.value,candidateId,items,verification,optimization:{...run,alternatives}})
 }
 const layout = ref({ items: [], history: [] }),
   selected = ref(''),
@@ -271,13 +275,29 @@ function setPreview(trial) {
     error.value = '浏览器无法保存候选，请在刷新前保存所选方案。'
   }
 }
+const trialStack = ref([])
+const trialLabel = computed(() => {
+  const rows = preview.value?.optimization?.alternatives
+  const index = rows?.findIndex(row=>row.candidateId===preview.value.candidateId)
+  return index >= 0 ? '方案 ' + 'ABC'[rows[index].order ?? index] : '当前试摆'
+})
+function continueWith(row) {
+  const {candidateId,items,verification} = row
+  setPreview({...preview.value,candidateId,items,verification})
+  library.value = false
+  showSimulation(false)
+}
 function discard() {
+  trialStack.value = []
   setPreview(null)
   library.value = false
 }
-async function apply(items, savedSettings, savedPrefs) {
-  const ok = await action('apply', { items: items.filter((i) => !i.fixed) }, savedSettings)
+async function apply(items, savedSettings, savedPrefs, candidateId) {
+  const rows=preview.value?.optimization?.alternatives
+  const chosen=rows?.find(r=>r.candidateId===candidateId)
+  const ok = await action('apply', { candidateId, items: items.filter((i) => !i.fixed) }, savedSettings)
   if (ok) {
+    if(candidateId) rememberChoice(prefs.value,chosen,rows)
     if (savedPrefs !== undefined) prefs.value = preferences(savedPrefs)
     library.value = false
     openSample()
@@ -318,7 +338,7 @@ const samples = [
   [Route, '帮我改善这个家的通行体验'],
   [Activity, '模拟日常起居，生成人流热力图'],
   [Ruler, '家里有老人，帮我优化一下'],
-  [Sofa, '把客厅沙发向右移动 50 厘米'],
+  [Sofa, '沙发右移 50 厘米，再在它前面加一张茶几，间距 30 厘米，最后测距'],
 ]
 const target = computed(() => layout.value.items.find((i) => i.id === selected.value))
 const simSidebar = ref()
@@ -385,6 +405,7 @@ async function action(path, data = {}, savedSettings) {
         ])
       }
       placing.value = ''
+      trialStack.value = []
       setPreview(
         path === 'state'
           ? readPreview(sessionStorage.getItem(previewKey), session, layout.value.items)
@@ -471,12 +492,24 @@ async function send(text, fromComposer = false, priority = settings.value.priori
       openLibrary()
       return
     }
+    if (/^(?:撤销|恢复到?|返回)(?:上一次|上一步|上一轮|上次)(?:的)?(?:试摆|调整|操作|位置)?[。！!]?$/.test(text.trim()) && preview.value) {
+      setPreview(trialStack.value.pop() || null)
+      pending.value = ''
+      return
+    }
+    const base = conversationBase(preview.value,text)
+    if (base && !base.candidateId) throw Error('旧版试摆无法续调，请先应用或放弃试摆。')
+    if (base && base !== preview.value) {
+      const {candidateId,items,verification} = base
+      setPreview({...preview.value,candidateId,items,verification})
+    }
     const r = await request(
       'chat',
       {
         text,
+        candidateId:base?.candidateId,
         selected: selected.value,
-        simulation: { ...settings.value, priority, dayRank: !!schedule, prefs:nextPrefs },
+        simulation: { ...settings.value, priority, ...(base && preview.value.settings), dayRank: !!schedule, prefs:effectivePreferences(nextPrefs,text) },
         requestId: job.id,
       },
       signal,
@@ -492,14 +525,14 @@ async function send(text, fromComposer = false, priority = settings.value.priori
         if (event.pool) {
           const {pool, local, step, tool} = event
           steps.value.push({step, tool})
-          const run = await evaluateDay(pool, JSON.parse(JSON.stringify(layout.value.items)), schedule, signal)
+          const run = await evaluateDay(pool, event.baseItems, schedule, signal)
           signal.throwIfAborted()
           const best = run.alternatives[0]
           dayResponse = (local ? '本次使用本地模拟搜索。\n' : '') + describeRun(run)
           steps.value.push({
             tool, step: best ? '已按全天作息排序' : run.blocked,
-            preview: best && { settings:run.settings, items:best.items, optimization:run },
-            actions:best?.actions, clearPreview: !best,
+            preview: best && { settings:run.settings, items:best.items, candidateId:best.candidateId, verification:best.verification, optimization:run },
+            actions:best?.actions, clearPreview: !best && !base,
           })
         } else if (event.items) {
           if (dayResponse) {
@@ -508,16 +541,26 @@ async function send(text, fromComposer = false, priority = settings.value.priori
             if (message.reportId) localReports.set(message.reportId, dayResponse)
             if (localReports.size > 45) localReports.delete(localReports.keys().next().value)
           }
-          const proposal = steps.value.findLast((s) => s.preview || s.clearPreview)
+          const invalid = steps.value.some(s=>s.invalidateTrial)
+          const proposal = !invalid && steps.value.findLast((s) => s.preview || s.clearPreview)
           const trial = proposal?.preview
-          const output = trial ? null : steps.value.findLast((s) => s.analysis)?.analysis
+          const last = steps.value.findLast(s=>s.analysis)?.analysis
+          // Never draw candidate dimensions or routes over the committed drawing.
+          const output = trial || invalid || (last?.version && last.version !== 'applied') ? null : last
+          if (!invalid && !trial && last?.version === base?.candidateId && base && last?.mode==='simulation') {
+            setPreview({...preview.value,analysisSettings:last.settings})
+            openLibrary()
+          }
           if (output?.mode === 'simulation') {
             configure(output.settings)
             showSimulation(true)
           } else if (output) showSimulation(false)
           analysis.value = output?.mode === 'simulation' ? null : output || null
           layout.value = withReports(event)
-          if (proposal && steps.value.some(s=>s.tool==='optimize_layout')) prefs.value = nextPrefs
+          if (trial) prefs.value = nextPrefs
+          if (trial && base) {
+            trialStack.value = [...trialStack.value.slice(-4),preview.value]
+          } else if (proposal) trialStack.value = []
           if (proposal) setPreview(trial || null)
           if (trial) {
             if (sample3d.value) showSimulation(false)
@@ -534,7 +577,7 @@ async function send(text, fromComposer = false, priority = settings.value.priori
           }
 
           pending.value = ''
-          selected.value = ''
+          if (trial) selected.value = ''
         } else steps.value.push(event)
         scroll()
       }
@@ -693,9 +736,10 @@ onMounted(() => action('state'))
             </button>
           </div>
           <template v-for="(m, j) in layout.history" :key="j">
-            <details v-if="!pending && j === layout.history.length - 1 && steps.length > 1">
+            <TaskProgress v-if="!pending && j===layout.history.length-1" :events="steps"/>
+            <details v-if="!pending && j === layout.history.length - 1 && steps.length > 1 && !steps.some(s=>s.phase==='plan')">
               <summary><Check />查看工具调用</summary>
-              <div v-for="s in steps.slice(1).filter((s) => !s.tested)" :key="s.step">
+              <div v-for="(s,n) in steps.slice(1).filter((s) => !s.tested)" :key="n">
                 {{ s.tool }} · {{ s.step }}
                 <pre v-if="s.actions">{{ JSON.stringify(s.actions, null, 2) }}</pre>
               </div>
@@ -727,6 +771,7 @@ onMounted(() => action('state'))
             <div class="user">
               <span>{{ pending }}</span>
             </div>
+            <TaskProgress :events="steps" busy />
             <div class="search-log" v-if="steps.some((s) => s.tool === 'optimize_layout')" aria-live="polite">
               <b><Route />正在优化通行</b>
               <div v-for="step in steps.filter((s) => s.round || s.notes)"><Check />{{ step.step }}</div>
@@ -759,6 +804,12 @@ onMounted(() => action('state'))
             · {{ scenarios[preview.settings.scene].name }} {{ preview.settings.width / 10 }} cm
             <ArrowUpRight />
           </button>
+          <div v-if="preview && !busy" class="draft-tools">
+            <span>{{steps.some(s=>s.invalidateTrial) ? '保留上一轮' : '继续调整'}} · {{trialLabel}}</span>
+            <button v-if="trialStack.length" @click="setPreview(trialStack.pop())">上一步</button>
+            <button @click="discard">放弃试摆</button>
+          </div>
+          <HabitPanel :prefs="prefs" :disabled="busy"/>
           <PreferenceTags :prefs="prefs" :disabled="busy" @change="updatePrefs"/>
           <div class="field">
             <button class="target" v-if="target" @click="selected = ''">
@@ -830,6 +881,7 @@ onMounted(() => action('state'))
     @open="openFloor"
     @saved="savedPlan"
     @apply="apply"
+    @continue="continueWith"
     @close="library = false; closingSave = null"
     @discard="discard"
   />

@@ -1,4 +1,6 @@
 <script setup>
+import TaskProgress from './TaskProgress.vue'
+import Verification from './Verification.vue'
 import DecisionPanel from './DecisionPanel.vue'
 import DayResult from './DayResult.vue'
 import Guidance from './Guidance.vue'
@@ -25,7 +27,7 @@ const props = defineProps([
   'parseProject',
   'saveMode','floorDoc','floorName','sampleActive',
 ])
-const emit = defineEmits(['close','preferences', 'apply', 'discard', 'saved', 'open','sample'])
+const emit = defineEmits(['continue','close','preferences', 'apply', 'discard', 'saved', 'open','sample'])
 const floorRows=ref([])
 function openSavedFloor(row){
   try{emit('open',restoreFloor(row.doc),row.name,row.prefs)}
@@ -114,7 +116,7 @@ const expanded = ref(false)
 const run = computed(() => (props.compare ? null : props.preview?.optimization))
 const trials = computed(() => {
   if (!props.preview || props.compare) return []
-  const rows = run.value?.alternatives || [{ name: 'AI 试摆', items: props.preview.items }]
+  const rows = run.value?.alternatives || [{ name: 'AI 试摆', ...props.preview }]
   return rows.map((p, i) => ({
     ...p,
     ...(p.metrics ? {name:'方案 ' + 'ABC'[p.order ?? i] + (i ? '' : ' · 推荐')} : {}),
@@ -124,9 +126,9 @@ const trials = computed(() => {
   }))
 })
 const left = ref(props.compare ? 'before' : 'now'),
-  right = ref(props.compare ? 'now' : props.preview ? 'preview' : '')
+  right = ref(props.compare ? 'now' : props.preview ? trials.value.find(t=>t.candidateId===props.preview.candidateId)?.id || 'preview' : '')
 function constraintNames(ids) {
-  return ids.map((id) => objects[props.items.find((i) => i.id === id).key][0]).join('、')
+  return ids.map((id) => objects[(props.items.find(i=>i.id===id) || props.preview.items.find(i=>i.id===id))?.key]?.[0] || '家具').join('、')
 }
 function pickTrial(p) {
   left.value = 'now'
@@ -142,11 +144,11 @@ const choices = computed(() => [
   ...versions.value.map((row) => ({ ...row, name: stamp(row.created) + ' · ' + row.name })),
 ])
 const chosen = (id) => choices.value.find((p) => p.id === id)
-const view = ref('layout')
+const view = ref(!props.compare && props.preview?.analysisSettings?.view || 'layout')
 const highlights = computed(() => (other.value ? changedIds(current.value.items, other.value.items) : []))
 const chosenSettings = computed(() => {
   const trial = selectedTrial.value
-  if (trial) return trial.settings
+  if (trial) return props.preview.analysisSettings || trial.settings
   return restoreSettings.value
     ? other.value?.settings || current.value?.settings || props.settings
     : props.settings
@@ -518,7 +520,10 @@ function pick(side, id) {
             >使用受限 {{ a.quality.warnings }} → {{ b.quality.warnings }} 处</span
           >
         </div>
+        <TaskProgress :events="selectedTrial?.trace" />
+        <Verification :result="selectedTrial?.verification" />
         <div class="comparison-tools">
+          <button v-if="selectedTrial?.candidateId" @click="emit('continue',selectedTrial)">基于此方案继续调整</button>
           <button :aria-expanded="expanded" @click="expanded = !expanded">详细指标 <ChevronDown /></button>
           <button v-if="preview && !compare" @click="emit('discard')">放弃试摆</button>
           <button v-if="selectedTrial" @click="save(true)"><BookmarkPlus />保存试摆</button>
@@ -527,7 +532,7 @@ function pick(side, id) {
               v-if="p.id !== 'now'"
               class="primary"
               :disabled="busy || uploading"
-              @click="emit('apply', p.items, chosenSettings, p.prefs)"
+              @click="emit('apply', p.items, p.trial ? p.settings : chosenSettings, p.prefs, p.candidateId)"
             >
               {{
                 p.trial

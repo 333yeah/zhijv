@@ -3,15 +3,18 @@ import { readFileSync } from 'node:fs'
 import { parseEnv } from 'node:util'
 import { extname } from 'node:path'
 import { initial, exportPlan, selectable, restorePlan } from './drawing.js'
+import { startTrial, registerTrial, sourceFor, confirmTrial } from './trial.js'
+import { rememberChanges } from './spatialMemory.js'
 import { change } from './layout.js'
 import { sameLayout } from './projects.js'
 import { readProject } from './import.js'
 import { chat, floorIntent, planDay } from './agent.js'
 
 const sessions = new Map()
-const fresh = () => ({ list: initial, history: [], undo: [], busy: false })
+const fresh = () => ({ list: initial, history: [], memory:{}, drafts:new Map(), undo: [], busy: false })
 function checkpoint(s) {
-  s.undo.push({ list: s.list, history: s.history })
+  s.undo.push({ list: s.list, history: s.history, memory:s.memory })
+  s.drafts.clear()
   if (s.undo.length > 30) s.undo.shift()
 }
 const view = (s) => ({
@@ -64,7 +67,7 @@ export const server = createServer(async (req, res) => {
     req.setEncoding('utf8')
     for await (const part of req) {
       raw += part
-      if (raw.length > (path === '/import' ? 262144 : 16384)) return fail(413, '请求太长')
+      if (raw.length > (path === '/import' ? 262144 : path === '/floor-chat' ? 65536 : 16384)) return fail(413, '请求太长')
     }
     data = JSON.parse(raw)
   } catch {
@@ -116,6 +119,7 @@ export const server = createServer(async (req, res) => {
     try {
       const { next } = change(s.list, data.actions)
       checkpoint(s)
+      s.memory = rememberChanges(s.memory,selectable(s.list),selectable(next))
       s.list = next
     } catch (e) {
       return fail(400, e.message)
@@ -123,7 +127,9 @@ export const server = createServer(async (req, res) => {
   } else if (path === '/apply') {
     try {
       const next = restorePlan(data.items)
+      const memory = data.candidateId != null ? confirmTrial(s,data.candidateId,next) : {}
       checkpoint(s)
+      s.memory = memory
       s.list = next
       s.history = [
         ...s.history,
@@ -135,11 +141,19 @@ export const server = createServer(async (req, res) => {
     }
   } else if (path === '/undo') {
     const snapshot = s.undo.pop()
-    if (snapshot) Object.assign(s, snapshot)
+    if (snapshot) {
+      Object.assign(s, snapshot)
+      s.drafts.clear()
+    }
   } else if (path === '/reset') Object.assign(s, fresh())
   else if (path === '/day' || path === '/chat' || path === '/floor-chat') {
     const text = data.text
     if (typeof text !== 'string' || !text.trim() || text.length > 500) return fail(400, '请输入 1 至 500 字')
+    let source
+    if (path === '/chat') {
+      try { source = sourceFor(s, data.candidateId) }
+      catch(e) { return fail(409,e.message) }
+    }
     requests = requests.filter((t) => Date.now() - t < 60000)
     if (active >= 3 || requests.length >= 12) return fail(429, '请求较多，请稍后再试')
     requests.push(Date.now())
@@ -162,8 +176,9 @@ export const server = createServer(async (req, res) => {
         return
       }
       emit({ step: '正在理解需求' })
+      const workspace = startTrial(source.list,text,data.selected,source)
       const { reply, guidance } = await chat(
-        s.list,
+        source.list,
         s.history,
         text,
         data.selected,
@@ -172,8 +187,10 @@ export const server = createServer(async (req, res) => {
         true,
         data.simulation,
         controller.signal,
+        workspace,
       )
       controller.signal.throwIfAborted()
+      registerTrial(s,workspace,source)
       // All model calls are previews. Only explicit user actions write the drawing.
       s.history = [
         ...s.history,
