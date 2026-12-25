@@ -237,21 +237,29 @@ npm start
 3. 点击撤销，下载 .opencalque 文件，用 OpenCalque 打开继续编辑。
 4. 重置后试试“客厅有点挤，帮我重新摆放沙发和餐桌，尽量让中间空一点，不增删家具”。
 
+## 目录结构
+
+- `src/` 存放 Vue 入口、组件、户型编辑、仿真展示、3D 场景、样式和浏览器工具。
+- `server/` 下的 `api/` 处理 HTTP 请求及图纸读写，`auth/` 管理登录，`agent/` 负责模型调用、检索与优化。
+- `shared/` 存放前后端共用的户型逻辑、仿真计算和方案规划，分别位于 `layouts/`、`simulation/` 和 `planning/`。
+- `data/` 存放原始样板房，`scripts/` 存放构建脚本，`public/` 存放登录页和构建生成的图层。
+- `tests/` 存放回归测试，`docs/` 存放文档和示例。
+
 ## 实现
 
-- Vue 3、Vite 和 SVG 构建工作台。App.vue 处理对话流、状态与下载，Plan.vue 处理选择、缩放和平移。
-- symbols.js 从样板房和家具目录调用 OpenCalque CLI 生成矢量图层。drawing.js 在导出时把会话中的变化转换为原生 add_node、update_node、remove_node 操作并调用 CLI apply。
-- server.js 在内存中隔离会话，闲置约 4 小时清理。页面刷新可恢复同一标签页的状态。服务重启后，客户端可通过同一标签页缓存恢复已应用家具，聊天和撤销记录会丢失。可通过方案库保存布局，应用时服务端校验节点身份、家具类型、坐标、角度和碰撞。
-- agent.js 通过 DeepSeek Chat Completions 驱动 get_layout、measure_distance、check_collisions、find_free_space、execute_plan、simulate_life 和 optimize_layout。网页聊天仅开放读取与候选工具，确认应用走独立的 /apply 接口。模型决定目标、动作和参数。每轮最多请求模型 8 次，工具执行过程通过 NDJSON 发送到前端。
-- layout.js 把原始图元锚点转换为中心坐标，单位为毫米，右、下为正，顺时针为正角度。支持相对定位，例如按移动后的沙发计算前方留出 300 mm 的茶几中心。批量操作在副本上校验，失败时向模型返回原因，成功时整批提交为一次可撤销的修改。
+- Vue 3、Vite 和 SVG 构建工作台。`src/App.vue` 处理对话流、状态与下载，`src/components/Plan.vue` 处理选择、缩放和平移。
+- `scripts/symbols.js` 从样板房和家具目录调用 OpenCalque CLI 生成矢量图层。`server/api/drawing.js` 在导出时把会话中的变化转换为原生 add_node、update_node、remove_node 操作并调用 CLI apply。
+- `server/api/server.js` 在内存中隔离会话，闲置约 4 小时清理。页面刷新可恢复同一标签页的状态。服务重启后，客户端可通过同一标签页缓存恢复已应用家具，聊天和撤销记录会丢失。可通过方案库保存布局，应用时服务端校验节点身份、家具类型、坐标、角度和碰撞。
+- `server/agent/agent.js` 通过 DeepSeek Chat Completions 驱动 get_layout、measure_distance、check_collisions、find_free_space、execute_plan、simulate_life 和 optimize_layout。网页聊天仅开放读取与候选工具，确认应用走独立的 /apply 接口。模型决定目标、动作和参数。每轮最多请求模型 8 次，工具执行过程通过 NDJSON 发送到前端。
+- `shared/layouts/layout.js` 把原始图元锚点转换为中心坐标，单位为毫米，右、下为正，顺时针为正角度。支持相对定位，例如按移动后的沙发计算前方留出 300 mm 的茶几中心。批量操作在副本上校验，失败时向模型返回原因，成功时整批提交为一次可撤销的修改。
 
-- geometry.js 对旋转后的凸多边形做包围盒初筛和分离轴检测，双向投影顶点到边求最短距离。仅接触按零净距处理，存在面积重叠才算碰撞。转角沙发用两块矩形，餐桌和六把椅子分开建模，其他活动家具按标称尺寸的旋转矩形近似。门扇扫过区域用 64 段折线近似四分之一圆弧。测距结果以毫米显示，保留至多一位小数。
+- `shared/layouts/geometry.js` 对旋转后的凸多边形做包围盒初筛和分离轴检测，双向投影顶点到边求最短距离。仅接触按零净距处理，存在面积重叠才算碰撞。转角沙发用两块矩形，餐桌和六把椅子分开建模，其他活动家具按标称尺寸的旋转矩形近似。门扇扫过区域用 64 段折线近似四分之一圆弧。测距结果以毫米显示，保留至多一位小数。
 
 ## 范围和来源
 
 完整 AI 工作台适用于内置 108 m² 样板房及预设家具目录。移动、旋转、新增和删除限于活动家具，墙、门窗、卫浴和固定橱柜不可编辑。茶几导出为具名矩形。房间边界、门扇和固定柜体按样板房配置。全屋检查会展示原有冲突，提交修改时仅拦截涉及变动家具的冲突。不能据此判断实际通行安全。外部图纸目前限单页、矩形外墙、正交墙段等条件。OpenCalque 图纸不包含模拟参数和分析图层。
 
-样板文件 house.opencalque 来自 [OpenCalque](https://github.com/laurent512/opencalque/blob/7254a6fbdcd6054a68e2e011008f31421cf8cacb/examples/house.opencalque)，保留 [MIT 许可](LICENSE-OpenCalque)。图形生成和导出使用官方 npm 包 opencalque 2.27.1。上游已有通用 AI 绘图助手。这里独立实现了中文交互界面、家具专用工具、相对摆放和批量校验流程。
+样板文件 `data/house.opencalque` 来自 [OpenCalque](https://github.com/laurent512/opencalque/blob/7254a6fbdcd6054a68e2e011008f31421cf8cacb/examples/house.opencalque)，保留 [MIT 许可](LICENSE-OpenCalque)。图形生成和导出使用官方 npm 包 opencalque 2.27.1。上游已有通用 AI 绘图助手。这里独立实现了中文交互界面、家具专用工具、相对摆放和批量校验流程。
 
 
 ### 从空房开始设计
