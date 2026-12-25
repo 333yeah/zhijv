@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>登录 · 智居</title>
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing:border-box }
+  body { margin:0; min-height:100dvh; display:grid; place-items:center; padding:20px; color:#191f28;
+    font:14px/1.55 system-ui,sans-serif; background-color:#f3f6fc;
+    background-image:linear-gradient(#285fde09 1px,transparent 1px),linear-gradient(90deg,#285fde09 1px,transparent 1px);
+    background-size:32px 32px }
+  form { width:min(100%,396px); padding:clamp(24px,6vw,42px); border:1px solid #e1e5eb; background:white;
+    border-radius:20px; box-shadow:0 20px 60px #21395710 }
+  strong { display:flex; align-items:center; gap:9px; font-size:21px }
+  h1 { margin:32px 0 22px; font-size:24px }
+  label { display:block; margin-top:16px; font-weight:500 }
+  input,button { width:100%; font:inherit; border-radius:9px; padding:11px 13px; margin-top:6px; border:1px solid #d5dae4 }
+  input:focus { outline:3px solid #edf3ff; border-color:#285fde }
+  button { background:#285fde; color:white; border:0; cursor:pointer; font-weight:600; font-size:16px }
+  button:hover { background:#204dbc }
+  button:disabled { opacity:.65 }
+  p { margin:8px 0 0; min-height:22px; color:#b42826 }
+</style>
+<form method="post" action="/auth/login">
+  <strong><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+    <path d="M2 14 16 3l14 11v14H2Z M16 3l-2 20" fill="none" stroke="#285fde" stroke-width="2" stroke-linejoin="round"/>
+  </svg>智居</strong>
+  <h1>登录布局工作台</h1>
+  <label>账号<input name="username" autocomplete="username" autocapitalize="none" required></label>
+  <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
+  <p role="alert"></p>
+  <button>登录</button>
+</form>
+<script>
+  const form = document.querySelector('form')
+  const button = form.querySelector('button')
+  const error = form.querySelector('p')
+  if (parent !== window) form.querySelector('h1').textContent = '请重新登录以继续编辑'
+  form.onsubmit = async event => {
+    event.preventDefault()
+    button.disabled = true
+    error.textContent = ''
+    try {
+      const response = await fetch(form.action, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(Object.fromEntries(new FormData(form))),
+      })
+      if (!response.ok) {
+        error.textContent = (await response.json()).error
+        return
+      }
+      if (!(await fetch('/auth/session')).ok) {
+        error.textContent = '请检查 Cookie 设置并使用 HTTPS 访问'
+        return
+      }
+      if (parent === window) location.replace('/')
+      else parent.postMessage('signed-in', location.origin)
+    } catch {
+      error.textContent = '连接失败，请稍后重试'
+    } finally {
+      button.disabled = false
+    }
+  }
+</script>
+</html>

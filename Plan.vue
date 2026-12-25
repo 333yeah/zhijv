@@ -1,4 +1,5 @@
 <script setup>
+import { apiFetch } from './login.js'
 import SceneView from './SceneView.vue'
 import { layoutModel } from './scene/model'
 import ChoiceMenu from './ChoiceMenu.vue'
@@ -168,7 +169,7 @@ const names = [
 ]
 onMounted(async () => {
   try {
-    paths.value = await (await fetch('/plan.json')).json()
+    paths.value = await (await apiFetch('/plan.json')).json()
   } catch {
     emit('error', '图纸加载失败，请刷新页面')
   }

@@ -1,4 +1,5 @@
 <script setup>
+import { apiFetch } from './login.js'
 import HabitPanel from './HabitPanel.vue'
 import { effectivePreferences, rememberChoice } from './habitStore'
 import { runAgentPlan } from './planner'
@@ -130,7 +131,7 @@ const symbols = computed(() =>
   plan.value.furniture.map((f) => ({ f, symbol: floorSymbol(f, plan.value.walls) })),
 )
 onMounted(async () => {
-  paths.value = await (await fetch('/plan.json')).json()
+  paths.value = await (await apiFetch('/plan.json')).json()
 })
 function dropAsset(e,x,y) {
   const key = e.dataTransfer.getData('text/plain')
@@ -543,7 +544,7 @@ async function ask() {
       note.value = '正在核对' + goals[key].title + '资料与本户型路线…'
     }
     async function requestPlan(repair) {
-      const response = await fetch('/floor-chat', {
+      const response = await apiFetch('/floor-chat', {
         method:'POST', headers:{'Content-Type':'application/json'},signal:job.signal,
         body:JSON.stringify({session:sessionStorage.zhijv,text,context:{...context,repair}}),
       })

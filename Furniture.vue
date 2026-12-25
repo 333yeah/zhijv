@@ -1,4 +1,5 @@
 <script setup>
+import { apiFetch } from './login.js'
 import { computed, ref, onMounted } from 'vue'
 import { Search, RotateCw, X } from '@lucide/vue'
 import { catalog, offset } from './layout'
@@ -23,7 +24,7 @@ function start(e, k) {
   e.dataTransfer.effectAllowed = 'copy'
   emit('choose', k)
 }
-onMounted(async () => (paths.value = await (await fetch('/plan.json')).json()))
+onMounted(async () => (paths.value = await (await apiFetch('/plan.json')).json()))
 </script>
 <template>
   <div class="assets">

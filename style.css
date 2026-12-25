@@ -1010,3 +1010,5 @@ header.multi .project-switch .choice-toggle { border-color: transparent; font-we
 }
 .draft-tools span { flex:1; color:var(--accent); }
 .draft-tools button { font-size:inherit; text-decoration:underline; }
+header > .logout { margin-left: auto; padding-inline: 5px; color: var(--muted); }
+header .actions + .logout { margin-left: 0; }

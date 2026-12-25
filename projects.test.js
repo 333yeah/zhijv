@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { once } from 'node:events'
-import { server } from './server.js'
+import { createAppServer } from './server.js'
 import { initial, selectable, exportPlan, house, fixed } from './drawing.js'
 import { project, changedIds, readPreview } from './projects.js'
 import { readProject } from './import.js'
@@ -84,14 +84,20 @@ test('custom diameter participates in pressure tests, pace changes duration and 
 })
 
 test('manual edits, imports, confirmation and undo are atomic in the HTTP session', async (t) => {
+  const credentials = { username: 'test', password: crypto.randomUUID() }
+  const server = createAppServer({ AUTH_USER: credentials.username, AUTH_PASSWORD: credentials.password })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   t.after(() => server.close())
+  const login = await fetch('http://127.0.0.1:' + server.address().port + '/auth/login', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(credentials),
+  })
+  const cookie = login.headers.get('set-cookie').split(';')[0]
   const session = crypto.randomUUID()
   const send = async (path, data = {}, status = 200) => {
     const r = await fetch('http://127.0.0.1:' + server.address().port + '/' + path, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { cookie, 'content-type': 'application/json' },
       body: JSON.stringify({ session, ...data }),
     })
     assert.equal(r.status, status)

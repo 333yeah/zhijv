@@ -1,4 +1,5 @@
 <script setup>
+import { apiFetch, logout } from './login.js'
 import TaskProgress from './TaskProgress.vue'
 import HabitPanel from './HabitPanel.vue'
 import { effectivePreferences, rememberChoice } from './habitStore'
@@ -12,6 +13,7 @@ const routine = shallowRef(null)
 const family = ref(false), frame = shallowRef({dots:[]})
 import { ref, shallowRef, watch, computed, nextTick, onMounted } from 'vue'
 import {
+  LogOut,
   Send,
   ChartNoAxesColumn,
   Columns2,
@@ -360,7 +362,7 @@ async function request(path, data = {}, signal) {
   const resume = layout.value.items.length
     ? layout.value.items.filter((i) => !i.fixed)
     : JSON.parse(sessionStorage.zhijvDrawing || 'null')
-  const r = await fetch('/' + path, {
+  const r = await apiFetch('/' + path, {
     method: 'POST',
     signal,
     headers: { 'Content-Type': 'application/json' },
@@ -639,6 +641,7 @@ onMounted(() => action('state'))
         <Download />导出<span>图纸</span>
       </button>
     </div>
+    <button class="logout" title="退出登录" aria-label="退出登录" @click="logout"><LogOut /></button>
   </header>
   <ImportedPlan v-if="floor" ref="workspace" :key="floor.id" @changed="persist" :source="floor.source" :state="floor.state"
     v-model:simulating="floorSimulation" />

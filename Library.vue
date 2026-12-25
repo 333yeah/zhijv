@@ -1,4 +1,5 @@
 <script setup>
+import { apiFetch } from './login.js'
 import TaskProgress from './TaskProgress.vue'
 import Verification from './Verification.vue'
 import DecisionPanel from './DecisionPanel.vue'
@@ -257,7 +258,7 @@ onMounted(async () => {
   } catch {
     notice.value = '无法读取历史版本。'
   }
-  paths.value = await (await fetch('/plan.json')).json()
+  paths.value = await (await apiFetch('/plan.json')).json()
 })
 function store(rows) {
   try {

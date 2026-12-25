@@ -1,4 +1,5 @@
 <script setup>
+import { apiFetch } from './login.js'
 import { computed, ref, shallowRef, watch, onUnmounted, onDeactivated, nextTick } from 'vue'
 import { ArrowLeft, Play, Pause, Plus, X } from '@lucide/vue'
 import FamilyHeat from './FamilyHeat.vue'
@@ -137,7 +138,7 @@ async function generate() {
   const controller = new AbortController()
   job = controller
   try {
-    const response = await fetch('/day', {
+    const response = await apiFetch('/day', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(22000)]),

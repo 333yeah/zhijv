@@ -203,7 +203,7 @@
 ```sh
 npm ci
 cp .env.example .env
-# 在 .env 中填写自己的 DEEPSEEK_API_KEY
+# 在 .env 中设置 AUTH_USER 和 AUTH_PASSWORD，按需填写 DEEPSEEK_API_KEY
 # 启动时优先使用项目 .env 中的非空密钥，未填写时使用环境变量。修改后重启服务。
 npm run build
 npm start
@@ -213,13 +213,22 @@ npm start
 
 | 环境变量 | 用途 |
 | --- | --- |
+| AUTH_USER | 工作台唯一账号，示例为 admin |
+| AUTH_PASSWORD | 至少 12 位，请使用密码管理器生成随机密码。未配置时服务拒绝启动 |
+| COOKIE_SECURE | HTTPS 下设为 true。NODE_ENV=production 时强制启用 |
 | DEEPSEEK_API_KEY | 仅由后端读取。未配置时仍可查看和导出样板房 |
 | DEEPSEEK_MODEL | 默认 deepseek-flash，需支持工具调用和非思考模式 |
 | PORT | 默认 3000 |
 | HOST | 示例文件绑定 127.0.0.1。容器预览可设为 0.0.0.0 |
 | HTTPS_PROXY | 可选。受限网络下为 Node 配置 HTTPS 出站代理 |
 
-真实对话会向 DeepSeek 发送输入、近期对话和简化布局，产生 API 费用。服务用于个人演示，有频率限制，未内置账户鉴权。对外开放前请添加身份验证和费用限额。勿将 .env 放到静态资源目录或提交到仓库。
+真实对话会向 DeepSeek 发送输入、近期对话和简化布局，产生 API 费用。请在模型服务端设置费用限额。勿将 .env 放到静态资源目录或提交到仓库。
+
+## 登录与部署
+
+当前适合个人使用。所有设备使用同一账号，无注册和用户隔离。登录有效期 12 小时，重启服务会使所有登录失效。修改密码后请重启。右上角可退出登录，退出不会删除浏览器里保存的方案、习惯或标签页缓存，请使用可信设备。
+
+部署时用 HTTPS 反向代理所有路径到 `npm start`，设置 `NODE_ENV=production`。不要直接托管 dist，也不要对外暴露开发服务器。登录凭证保存在服务进程内，使用单进程。每个直连地址一分钟内失败 8 次后暂时限制登录，反向代理后的访问者会共享代理地址的额度。
 
 ## 演示顺序
 
