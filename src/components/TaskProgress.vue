@@ -25,7 +25,7 @@ const stopped = computed(() => rows.value.some((r) => r.error))
         rows.length
       }}
       步
-      <small v-if="plan.attempt">已修正 {{ plan.attempt }} 次</small>
+      <small v-if="plan.attempt">已尝试修正 {{ plan.attempt }} 次</small>
     </summary>
     <ol>
       <li v-for="(row, i) in rows" :key="i" :class="{ complete: row.done, bad: row.error }">

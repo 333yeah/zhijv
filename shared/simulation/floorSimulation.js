@@ -2,6 +2,7 @@ import { assess, compareChoices } from '../planning/decision.js'
 import { focusGain } from '../planning/guidance.js'
 import { externalGrid, analyzePath, moveInPlan } from '../layouts/external.js'
 import { rect, envelope, overlap } from '../layouts/geometry.js'
+import { diningIssues } from '../layouts/dining.js'
 import { STEP, widths, routeColors } from './simulation.js'
 
 export const centerOf = (parts) => {
@@ -57,6 +58,8 @@ export function floorTrips(plan, from, to) {
 // Unknown furniture orientation: check whether at least one side offers
 // a clear standing area. Door clearances come from the actual opening strips.
 function usage(plan) {
+  const access = new Map()
+  const unavailable = new Set(diningIssues(plan, access).map(i => i.id))
   const zones = plan.doors.map((d) => ({
     poly: d.zone,
     hits: plan.furniture.filter((f) => overlap(f.parts, [d.zone])).map((f) => f.name),
@@ -73,6 +76,10 @@ function usage(plan) {
       rect(x - 600, cy - dy, x, cy + dy),
       rect(u, cy - dy, u + 600, cy + dy),
     ]
+    if (access.has(f.id) || unavailable.has(f.id)) {
+      zones.push({ poly: access.get(f.id) || rect(x,y,u,v), hits: unavailable.has(f.id) ? [f.name] : [] })
+      continue
+    }
     const free = sides.find(
       (poly) =>
         poly.every(([a, b]) => a >= 0 && b >= 0 && a <= plan.width && b <= plan.height) &&
@@ -255,6 +262,7 @@ export function optimizeFloor(plan, settings, limits = {}, report = () => {}, ra
     } catch {
       return
     }
+    if (diningIssues(next).length) return
     report(++tested)
     const nextGrid = externalGrid(next)
     const after = simulateFloor(next, settings, nextGrid, trips)

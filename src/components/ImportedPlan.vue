@@ -1,12 +1,13 @@
 <script setup>
 import { apiFetch } from '../utils/login.js'
+import { diningCapacityNote, diningIssues, diningTable, diningSeat } from '../../shared/layouts/dining.js'
 import HabitPanel from './HabitPanel.vue'
 import { effectivePreferences, rememberChoice } from '../utils/habitStore.js'
 import { runAgentPlan } from '../../shared/planning/planner.js'
 import { differences } from '../../shared/planning/spatialMemory.js'
 import TaskProgress from './TaskProgress.vue'
 import Verification from './Verification.vue'
-import { bindCreated, requirements, verifyRequirements, verificationText } from '../../shared/layouts/validator.js'
+import { bindCreated, groupTranslation, requirements, verifyRequirements, verificationText } from '../../shared/layouts/validator.js'
 import { entities, rememberChanges, resolveReference } from '../../shared/planning/spatialMemory.js'
 import SceneView from './SceneView.vue'
 import { layoutModel } from '../scene/model.js'
@@ -453,6 +454,9 @@ function show(run, rules) {
   index.value = 0
 }
 function optimize(limits = {}, info = null, request = '', local = false, routeLabel = '', rules = requirements('',original.value,{},previous.value?.rules)) {
+  const pieces = [...original.value.furniture, ...(limits.items || [])]
+  if (pieces.some(f=>diningTable.test(f.name)) && pieces.some(f=>diningSeat.test(f.name)))
+    rules = [...rules, {type:'diningAccess',quote:'餐椅可入座和拉出'}]
   const locks = rules.filter(r=>r.type==='lock' && !r.soft && r.id).map(r=>r.id)
   if (locks.length && limits.action!=='furnish') limits = {...limits,lockedIds:[...new Set([...(limits.lockedIds || []),...locks])]}
   discard()
@@ -488,7 +492,7 @@ function optimize(limits = {}, info = null, request = '', local = false, routeLa
     }
   }
   job.postMessage({
-    plan: original.value, routine: routine.value, custom: !!props.source.custom, prefs: effectivePreferences(prefs.value,request),
+    rules: JSON.parse(JSON.stringify(rules)), plan: original.value, routine: routine.value, custom: !!props.source.custom, prefs: effectivePreferences(prefs.value,request),
     settings: JSON.parse(JSON.stringify(settings.value)), limits, request, local,
   })
 }
@@ -496,11 +500,16 @@ async function ask() {
   const text = query.value.trim()
   if (!text || busy.value) return
   const reference = resolveReference(text,entities(original.value),selected.value,memory.value)
-  if (reference.error) {
+  const group = groupTranslation(text, original.value)
+  if (reference.error && !group) {
     error.value = reference.error
     return
   }
-  const rules = requirements(text,original.value,reference,previous.value?.rules)
+  const rules = group
+    ? [...(previous.value?.rules || []).filter(r=>r.persist), ...group.map(({id,dx,dy})=>({
+        type:'move', id, key:dx?'x':'y', sign:Math.sign(dx||dy), op:'=', value:Math.abs(dx||dy), quote:text,
+      }))]
+    : requirements(text,original.value,reference,previous.value?.rules)
   query.value = ''
   discard()
   retryText.value = text
@@ -518,7 +527,8 @@ async function ask() {
   try {
     const nextPrefs = learn(prefs.value,text)
     const context = {
-      reference, requirements:rules,
+      reference, requirements:rules, diningIssues:diningIssues(original.value),
+      doorZones: original.value.doors.map(d => envelope([d.zone])),
       catalog: props.source.custom ? Object.entries(catalog).map(([k,[name,,w,h]])=>[k,name,w,h]) : undefined,
       recentTrials: history.value.slice(-3).map(({ trial, index }) => ({
         request: trial.request,
@@ -554,7 +564,10 @@ async function ask() {
       if(data.error) throw Error(data.error)
       return data
     }
-    const data = await requestPlan()
+    // General optimization is a search problem. Don't let a guessed list
+    // of translations replace candidate generation and simulation.
+    const auto = !blank.value && /^(?:请|帮我|请帮我)?(?:自动|自主)?(?:优化|改善|改进)(?:一下)?(?:这个家|全屋|整体|当前|房子|家具|的)*(?:布局|通行体验|通行|动线)?[。！!]?$/.test(text)
+    const data = auto ? {intent:{action:'optimize'}} : group ? { intent: { action: 'plan', steps: group } } : await requestPlan()
     if (job !== controller) return
     controller = null
     busy.value = false
@@ -594,11 +607,14 @@ async function ask() {
     else if (intent.action === 'plan' || intent.action === 'move') {
       controller = job
       busy.value = true
+      if (!group && /优化|改善|重排|更合理|更顺畅|重新布置|自动调整/.test(text) &&
+        furniture.some(f=>diningTable.test(f.name)) && furniture.some(f=>diningSeat.test(f.name)))
+        rules.push({type:'diningAccess',quote:'餐椅可入座和拉出'})
       const steps = intent.steps || [{op:'move',id:intent.id,dx:intent.dx,dy:intent.dy}]
       const run = await runAgentPlan({
         base:original.value,steps,rules,reference,settings:next,custom:!!props.source.custom,
         text,signal:job.signal,emit:event=>{taskEvents.value.push(event)},
-        replan: async feedback=>{
+        replan: group ? undefined : async feedback=>{
           const retry=await requestPlan(feedback)
           if(retry.intent?.action==='plan') return retry.intent.steps
         },
@@ -805,6 +821,7 @@ defineExpose({
       <TaskProgress :events="trial?.trace || taskEvents" :busy="busy" />
       <p v-for="line in trial?.notes">{{line}}</p>
       <Verification :result="candidate?.verification" />
+      <p v-if="candidate && diningCapacityNote(candidate.plan)" role="alert">{{ diningCapacityNote(candidate.plan) }}</p>
       <p v-if="trial?.route && candidate">重点路线 · {{ trial.route.name }}　{{ trial.route.before }} → {{ result.routes[trial.route.index]?.meters }} m</p>
       <p role="alert" v-if="error">{{ error }}</p>
       <p role="status" v-if="note">{{ note }}</p>

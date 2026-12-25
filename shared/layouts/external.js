@@ -29,17 +29,17 @@ export function moveInPlan(plan, id, x, y) {
     dy = Math.round(y - (t + b) / 2)
   const parts = transform(item.parts, { x: dx, y: dy, angle: 0 })
   const bounds = envelope(parts)
-  if (
-    ![x, y].every(Number.isFinite) ||
-    bounds[0] < 0 ||
-    bounds[1] < 0 ||
-    bounds[2] > plan.width ||
-    bounds[3] > plan.height ||
-    overlap(parts, plan.walls) ||
-    plan.doors.some((d) => overlap(parts, [d.zone])) ||
-    plan.furniture.some((f) => f.id !== id && overlap(parts, f.parts))
-  )
-    throw Error('位置与墙、门洞或家具冲突，请另选位置')
+  const conflict = (what) => {
+    const error = Error(`「${item.name}」(${id}) 目标中心 (${x}, ${y}) mm 与${what}冲突`)
+    error.code = 'PLACEMENT_CONFLICT'
+    throw error
+  }
+  if (![x, y].every(Number.isFinite) || bounds[0] < 0 || bounds[1] < 0 ||
+      bounds[2] > plan.width || bounds[3] > plan.height) conflict('户型边界')
+  if (overlap(parts, plan.walls)) conflict('墙体')
+  if (plan.doors.some((d) => overlap(parts, [d.zone]))) conflict('门洞预留区')
+  const blocker = plan.furniture.find((f) => f.id !== id && overlap(parts, f.parts))
+  if (blocker) conflict(`「${blocker.name}」(${blocker.id})`)
   return {
     ...plan,
     furniture: plan.furniture.map((f) =>

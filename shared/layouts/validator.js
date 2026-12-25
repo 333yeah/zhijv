@@ -1,4 +1,5 @@
 import { entities, differences, mentions } from '../planning/spatialMemory.js'
+import { diningIssues } from './dining.js'
 import { inspect, measure, blocked, wallNames } from './layout.js'
 import { clearance, overlap } from './geometry.js'
 import { places, simulate } from '../simulation/simulation.js'
@@ -30,6 +31,28 @@ const comparator = (text) =>
         : /小于|</.test(text)
           ? '<'
           : '='
+
+// An explicit group translation has no free coordinates for the model to choose.
+// Resolve only fully named groups, leaving complex requests to the normal planner.
+export function groupTranslation(text, plan) {
+  const match = text.replace(/\s/g, '').match(
+    /^(?:请)?(?:把|将)?(.+?)(?:整体|一起|统一)(?:向|往|朝)?([上下左右])(?:平移|移动?|挪动?)(\d+(?:\.\d+)?)(毫米|厘米|公分|米|mm|cm|m)[。！!]?$/i,
+  )
+  if (!match) return
+  const [, subject, side, amount, suffix] = match
+  const items = entities(plan)
+  const ids = new Set()
+  for (const word of subject.split(/和|与|及|、/)) {
+    const name = word.replace(/^(?:所有|全部)的?/, '')
+    const found = items.filter(i => i.name === name || (name === '餐桌' && i.name.endsWith('餐桌')))
+    if (!found.length || (found.length > 1 && word === name)) return
+    for (const i of found) ids.add(i.id)
+  }
+  const mm = Math.round(Number(amount) * unit[suffix.toLowerCase()] * 1000) / 1000
+  if (ids.size < 2 || !Number.isSafeInteger(mm) || mm <= 0) return
+  const [axis, sign] = direction[side]
+  return [...ids].map(id => ({ op: 'move', id, dx: 0, dy: 0, ['d' + axis]: mm * sign }))
+}
 
 // Extract constraints independently of tool arguments. The model may omit a
 // restriction, convert units incorrectly, or choose a different object.
@@ -312,6 +335,12 @@ export function verifyRequirements(before, after, rules, settings = {}) {
           const ok = routes.filter((t) => !t.reason).length
           pass = ok === routes.length
           detail = r.value + ' mm 通行模拟，' + ok + '/' + routes.length + ' 条路线可达'
+          break
+        }
+        case 'diningAccess': {
+          const issues = diningIssues(after)
+          pass = !issues.length
+          detail = pass ? '餐椅可直接靠桌，椅背留有至少 30 cm 空间' : issues.map(i=>i.detail).join('、')
           break
         }
         case 'collision':

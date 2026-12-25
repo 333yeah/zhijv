@@ -2,6 +2,7 @@ import { envelope, overlap, rect, clearance } from '../../shared/layouts/geometr
 import { placeRectangle } from '../../shared/layouts/customPlan.js'
 import { externalGrid } from '../../shared/layouts/external.js'
 import { focusGain } from '../../shared/planning/guidance.js'
+import { diningIssues, diningSeat, diningTable, pullZone, pullDepth } from '../../shared/layouts/dining.js'
 import {
   simulateFloor,
   floorStats,
@@ -48,8 +49,8 @@ function groupsFor(items) {
           : /椅|凳|chair/i.test(item.name)
             ? [
                 'seats',
-                /餐/.test(item.name)
-                  ? /餐桌|dining table/i
+                diningSeat.test(item.name)
+                  ? diningTable
                   : /书|办公|电脑/.test(item.name)
                     ? /书桌|办公桌|电脑桌|desk/i
                     : /桌|desk|table/i,
@@ -75,7 +76,7 @@ function groupsFor(items) {
 function assemblies({ item, seats, night, coffee, tv }) {
   const w = item.width,
     d = item.depth
-  const dining = /餐桌|饭桌|dining table/i.test(item.name)
+  const dining = diningTable.test(item.name)
   const variants = []
   if (night.length > 2 || tv.length > 1 || coffee.length > 1) return variants
   for (const side of night.length === 1 ? [-1, 1] : [1]) {
@@ -91,19 +92,42 @@ function assemblies({ item, seats, night, coffee, tv }) {
       )
       if (coffee.length) parts.push({ item: coffee[0], x: 0, y: (d + coffee[0].depth) / 2 + 350, a: 0 })
       if (tv.length) parts.push({ item: tv[0], x: 0, y: (d + tv[0].depth) / 2 + gap, a: 180 })
-      const front = dining && seats.length > 2 ? Math.ceil(seats.length / 2) : seats.length
-      seats.forEach((s, i) => {
-        const below = i < front,
-          n = below ? front : seats.length - front
-        const col = below ? i : i - front
-        parts.push({
-          item: s,
-          x: w * ((col + 0.5) / n - 0.5),
-          y: (below ? 1 : -1) * ((d + s.depth) / 2 + 100),
-          a: below ? 180 : 0,
+      // Try end seats when two rows would crowd the long sides.
+      const ends = dining && seats.length === 4 ? [0, 2, 1] : dining && seats.length >= 5 ? [0, 2] : [0]
+      for (const count of ends) {
+        const rows = seats.slice(0, seats.length - count)
+        const front = dining && rows.length > 2 ? Math.ceil(rows.length / 2) : rows.length
+        const layout = parts.slice()
+        rows.forEach((s, i) => {
+          const below = i < front
+          const n = below ? front : rows.length - front
+          const col = below ? i : i - front
+          layout.push({
+            item: s,
+            x: w * ((col + 0.5) / n - 0.5),
+            y: (below ? 1 : -1) * ((d + s.depth) / 2 + 100),
+            a: below ? 180 : 0,
+          })
         })
-      })
-      variants.push(parts)
+        seats.slice(rows.length).forEach((s, i) =>
+          layout.push({
+            item: s,
+            x: (i ? 1 : -1) * ((w + s.depth) / 2 + 100),
+            y: 0,
+            a: i ? 90 : 270,
+          }),
+        )
+        if (count === 1) {
+          // Leave a corner free at the doorway. The single seat on the
+          // opposite long side slides towards the occupied end.
+          const single = layout.at(-2)
+          single.x = (w - single.item.width) / 2
+          layout.at(-1).x *= -1
+          layout.at(-1).a = 90
+          layout.at(-1).y = (d - layout.at(-1).item.width) / 2
+        }
+        variants.push(layout)
+      }
     }
   }
   return variants
@@ -148,11 +172,13 @@ function slots(plan, group, anchors) {
       const span = turn % 2 ? maxY : maxX,
         deep = turn % 2 ? maxX : maxY
       const steps = Math.max(1, Math.ceil(span / 100))
+      const dining = diningTable.test(item.name) && group.seats.length
       // A dining set needs space behind the seats. Include island positions.
       const depths =
         group.seats.length > 1 && item.wall === 'any' ? [0, 300, 500, Math.round(deep / 2), deep] : [0]
+      if (dining > 2 && item.wall === 'any') depths.push(deep - 300, deep - 500)
       for (const inset of new Set(depths)) {
-        if (inset > deep) continue
+        if (inset < 0 || inset > deep) continue
         for (let i = 0; i <= steps; i++) {
           const along = Math.round((span * i) / steps)
           const dx = l - a + [along, maxX - inset, along, inset][turn]
@@ -176,7 +202,7 @@ function slots(plan, group, anchors) {
           const bound = rect(a + dx, c + dy, u + dx, v + dy)
           if (
             overlap([bound], plan.walls) ||
-            plan.doors.some((d) => overlap([bound], [d.zone])) ||
+            plan.doors.some((d) => overlap(dining > 2 ? polygons : [bound], [d.zone])) ||
             plan.furniture.some((f) => overlap([bound], f.parts))
           )
             continue
@@ -192,6 +218,19 @@ function slots(plan, group, anchors) {
           const clearances = placed
             .slice(1, 1 + group.seats.length)
             .map((p) => [p.y - t, r - p.x - p.width, b - p.y - p.depth, p.x - l][p.angle / 90])
+          const pulls = dining
+            ? placed
+                .slice(1, 1 + group.seats.length)
+                .map((p) => pullZone([p.x, p.y, p.x + p.width, p.y + p.depth], p.angle / 90))
+            : []
+          if (
+            dining &&
+            (clearances.some((n) => n < pullDepth) ||
+              overlap(pulls, plan.walls) ||
+              plan.doors.some((d) => overlap(pulls, [d.zone])) ||
+              plan.furniture.some((f) => overlap(pulls, f.parts)))
+          )
+            continue
           const chairPenalty = clearances.reduce((s, n) => s + Math.max(0, 350 - n) * 3, 0)
           // Prefer access from both long sides of a double bed over a corner.
           const sideGap = turn % 2 ? Math.min(y - t, b - y) : Math.min(x - l, r - x)
@@ -201,6 +240,7 @@ function slots(plan, group, anchors) {
             wall,
             pieces,
             polygons,
+            pulls,
             bound,
             x,
             y,
@@ -484,7 +524,15 @@ function searchGroups(plan, settings, items, report, ranking, prefs = {}, source
       if (i === ordered.length) return true
       for (const o of ordered[i]) {
         if (--budget < 0) return false
-        if (chosen.some((c) => overlap([o.bound], [c.bound]))) continue
+        if (
+          chosen.some(
+            (c) =>
+              overlap([o.bound], [c.bound]) ||
+              (o.pulls.length && overlap(o.pulls, c.polygons)) ||
+              (c.pulls.length && overlap(c.pulls, o.polygons)),
+          )
+        )
+          continue
         chosen.push(o)
         if (pack(i + 1)) return true
         chosen.pop()
@@ -497,6 +545,7 @@ function searchGroups(plan, settings, items, report, ranking, prefs = {}, source
     if (seen.has(key)) continue
     seen.add(key)
     const { next, changed, same } = arrange(plan, chosen, source)
+    if (diningIssues(next).length) continue
     if (same) {
       unchanged = true
       continue
@@ -659,6 +708,7 @@ function affectedGroups(plan, items, base) {
   const points = base.routes.filter((r) => r.reason).flatMap((r) => r.ends)
   const furniture = new Map(plan.furniture.map((f) => [f.id, f]))
   const parts = (i) => furniture.get(i.sourceId).parts
+  const unusable = new Set(diningIssues(plan).map((i) => i.id))
   const affected = []
   let detached = false
   for (const group of groupsFor(items)) {
@@ -672,7 +722,11 @@ function affectedGroups(plan, items, base) {
     })
     // These are conservative layout preferences, not clearance requirements.
     const apart = (list, distance) => list.some((i) => clearance(parts(i), parts(item)).mm > distance)
-    const separated = apart(night, 350) || apart(seats, 500) || apart(coffee, 900)
+    const separated =
+      seats.some((s) => unusable.has(s.sourceId)) ||
+      apart(night, 350) ||
+      apart(seats, 500) ||
+      apart(coffee, 900)
     if (separated) detached = true
     if (separated || (blocks && members.length > 1)) affected.push(...members)
   }
@@ -682,10 +736,16 @@ function affectedGroups(plan, items, base) {
 // Rectangular custom plans support rebuilding groups. OpenCalque and commands
 // with movement limits only use translations, which preserve the original shapes.
 export function optimizeLayout(plan, settings, limits = {}, report = () => {}, ranking) {
-  const local = () => optimizeFloor(plan, settings, limits, report, ranking)
+  const issues = diningIssues(plan)
+  const blocked =
+    '有 ' + issues.length + ' 把餐椅无法直接靠桌或拉出。未找到兼顾座位、通行和移动限制的布局，已保留原图。'
+  const local = () => {
+    if (issues.length)
+      return { tested: 0, original: floorStats(simulateFloor(plan, settings)), alternatives: [], blocked }
+    return optimizeFloor(plan, settings, limits, report, ranking)
+  }
   if (
-    limits.lockedIds?.length ||
-    limits.onlyIds?.length ||
+    (!issues.length && (limits.lockedIds?.length || limits.onlyIds?.length)) ||
     limits.maxMoveMm != null ||
     limits.maxItems != null
   )
@@ -724,6 +784,14 @@ export function optimizeLayout(plan, settings, limits = {}, report = () => {}, r
   let tested = 0
   function tryGroup(target) {
     if (!target.length || target.length > 24) return
+    if (
+      target.some(
+        (i) =>
+          limits.lockedIds?.includes(i.sourceId) ||
+          (limits.onlyIds?.length && !limits.onlyIds.includes(i.sourceId)),
+      )
+    )
+      return
     try {
       const run = searchGroups(
         withoutItems(plan, target),
@@ -748,9 +816,10 @@ export function optimizeLayout(plan, settings, limits = {}, report = () => {}, r
   }
   const linked = new Set(associations(plan).flat())
   const canSlide = plan.furniture.some((f) => !f.fixed && !linked.has(f))
-  const small = canSlide
-    ? optimizeFloor(plan, settings, limits, () => report(++tested), ranking)
-    : { original, alternatives: [] }
+  const small =
+    canSlide && !issues.length
+      ? optimizeFloor(plan, settings, limits, () => report(++tested), ranking)
+      : { original, alternatives: [] }
   if (small.alternatives.length) return { ...small, tested }
   if (
     !preferSpace &&
@@ -763,6 +832,8 @@ export function optimizeLayout(plan, settings, limits = {}, report = () => {}, r
   return {
     ...small,
     tested,
-    blocked: '已复测 ' + tested + ' 套，未找到能改善通行且不增加使用限制的摆法。已保留原图。',
+    blocked: issues.length
+      ? blocked
+      : '已复测 ' + tested + ' 套，未找到能改善通行且不增加使用限制的摆法。已保留原图。',
   }
 }

@@ -104,6 +104,68 @@ function localRepair(steps, rules) {
     return updated
 }
 
+// Only consecutive explicit translations of distinct objects form a batch.
+// A read, relative placement or second move of one object observes the prior state.
+function moveBatches(steps) {
+  const pending = new Map()
+  let group = []
+  for (const step of steps) {
+    if (step.op !== 'move' || step.id === '@last' || (step.dx == null && step.x == null)) {
+      group = []
+      continue
+    }
+    if (group.some((s) => s.id === step.id)) group = []
+    for (const earlier of group) pending.get(earlier).add(step.id)
+    group.push(step)
+    pending.set(step, new Set())
+  }
+  return pending
+}
+
+function applyEdit(plan, action, custom, pending) {
+  if (!pending?.size) return editPlan(plan, action, custom)
+  // Omit only old footprints. Every later move still checks every earlier
+  // destination. No intermediate state is published if any step fails.
+  const sample = Array.isArray(plan)
+  const items = sample ? plan : plan.furniture
+  const visible = items.filter((f) => !pending.has(f.id))
+  const result = editPlan(sample ? visible : { ...plan, furniture: visible }, action, custom)
+  const moved = (sample ? result.plan : result.plan.furniture).find((f) => f.id === action.id)
+  const all = items.map((f) => f.id === action.id ? moved : f)
+  return { plan: sample ? all : { ...plan, furniture: all }, item: result.item }
+}
+
+// Offer the model a collision-tested alternative, never silently change user distances.
+function suggestMoves(base, steps, failed, rules, settings, signal) {
+  const batches = moveBatches(steps)
+  if (batches.size !== steps.length || new Set(steps.map(s => s.id)).size !== steps.length) return
+  let checked = 0
+  for (const mm of [50, 100, 200, 300, 450, 500, 600, 800, 1000, 1200]) {
+    for (const [x, y] of [[mm, 0], [-mm, 0], [0, mm], [0, -mm]]) {
+      for (const together of steps.length > 1 ? [true, false] : [true]) {
+        signal?.throwIfAborted()
+        const candidate = steps.map((s, i) => {
+          if (!together && i !== failed) return s
+          return s.x == null ? { ...s, dx: s.dx + x, dy: s.dy + y } : { ...s, x: s.x + x, y: s.y + y }
+        })
+        let plan = base
+        try {
+          for (const [i, action] of candidate.entries()) {
+            const before = getItem(plan, action.id)
+            const result = applyEdit(plan, action, false, batches.get(steps[i]))
+            if (result.item.x === before.x && result.item.y === before.y) throw Error('未移动')
+            plan = result.plan
+          }
+        } catch {
+          continue
+        }
+        if (verifyRequirements(base, plan, rules, settings).passed) return candidate
+        if (++checked >= 5) return
+      }
+    }
+  }
+}
+
 // All attempts are transactions from the same immutable base. The only public
 // candidate is the fully verified final plan. Activity events contain no model reasoning.
 export async function runAgentPlan({
@@ -129,6 +191,7 @@ export async function runAgentPlan({
   for (let attempt = 0; attempt <= repairLimit; attempt++) {
     signal?.throwIfAborted()
     const expanded = expand(steps)
+    const batches = moveBatches(expanded)
     const activity = expanded.map((s) => label(s, base))
     notify({
       phase: 'plan',
@@ -234,7 +297,7 @@ export async function runAgentPlan({
               throw Error('请先为同一家具搜索空位。')
             action = search.choices[Math.min(attempt, search.choices.length - 1)].action
           }
-          const result = editPlan(plan, action, custom)
+          const result = applyEdit(plan, action, custom, batches.get(raw))
           plan = result.plan
           if (action.op === 'add') lastId = result.item.id
           actions.push(action)
@@ -271,7 +334,10 @@ export async function runAgentPlan({
       let replacement = local
       if ((!local || attempt > 0) && replan) {
         try {
-          const suggested = await replan({ steps, failedStep: index + 1, reason, attempt: attempt + 1 })
+          const suggestion = e.code === 'PLACEMENT_CONFLICT'
+            ? suggestMoves(base, steps, index, rules, settings, signal)
+            : undefined
+          const suggested = await replan({ steps, failedStep: index + 1, reason, attempt: attempt + 1, suggestion })
           signal?.throwIfAborted()
           if (suggested) replacement = validateSteps(suggested)
         } catch {

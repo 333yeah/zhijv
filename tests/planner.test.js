@@ -1,3 +1,4 @@
+import { presets } from '../src/layouts/floorPresets.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { initial, selectable } from '../server/api/drawing.js'
@@ -9,7 +10,7 @@ import { validateIntent } from '../shared/planning/floorIntent.js'
 import { customSource, examplePlan, updatedDocument } from '../shared/layouts/customPlan.js'
 import { measure, change, describe } from '../shared/layouts/layout.js'
 import { readHabits, recordChoice, habitDefaults } from '../src/utils/habits.js'
-import { requirements } from '../shared/layouts/validator.js'
+import { groupTranslation, requirements } from '../shared/layouts/validator.js'
 import { entities, resolveReference } from '../shared/planning/spatialMemory.js'
 const base = selectable(initial)
 const sofa = initial.find((i) => i.key === 'sofa').id
@@ -255,4 +256,65 @@ test('model cannot remap an exact movement to an unrelated item, skip rotation o
     }),
     /未满足/,
   )
+})
+
+const diningSettings = { scene: 'daily', width: 650 }
+function diningRoom() {
+  return customSource({
+    ...presets[1],
+    furniture: [
+      ['六人餐桌', 2550, 6600, 900, 1700, false],
+      ['餐椅', 2050, 6750, 450, 450, false],
+      ['餐椅', 3500, 6750, 450, 450, false],
+      ['餐椅', 4100, 6750, 450, 450, false],
+    ],
+  }).plan
+}
+
+test('two-bedroom trial checks the final dining set, including chairs vacating old positions', async () => {
+  const base = diningRoom()
+  const steps = [move('item0', -500), move('item1', -500), move('item2', -500)]
+  const run = await runAgentPlan({ base, steps, custom: true, settings: diningSettings })
+  assert.deepEqual(entities(run.plan).map(i => i.x), [2500, 1775, 3225, 4325])
+  assert.equal(run.attempt, 0)
+  assert.equal(entities(base)[0].x, 3000)
+})
+
+test('real conflicts identify both pieces and provide a checked alternative to the replanner', async () => {
+  const base = diningRoom()
+  const steps = [move('item0', 500), move('item2', 500)]
+  const run = await runAgentPlan({
+    base, steps, custom: true, settings: diningSettings,
+    replan: async feedback => {
+      assert.equal(feedback.failedStep, 2)
+      assert.match(feedback.reason, /餐椅.*item2.*4225.*餐椅.*item3/)
+      return feedback.suggestion
+    },
+  })
+  assert.equal(run.attempt, 1)
+  assert.equal(run.verification.passed, true)
+  assert.equal(entities(run.plan)[3].x, 4325)
+})
+
+test('batch cannot bypass a lock, a measurement boundary, or a real overlap', async () => {
+  const base = diningRoom()
+  const left = move('item0', -500)
+  const chair = move('item1', -500)
+  const run = (steps, rules) => runAgentPlan({ base, steps, rules, settings: diningSettings })
+  await assert.rejects(run([left, chair], [{ type: 'lock', id: 'item1' }]), /锁定/)
+  await assert.rejects(run([left, {op:'measure_distance', id:'item0', target:'item1'}, chair]), /item1.*冲突/)
+  await assert.rejects(run([left, move('item1', -100)]), /item1.*item0.*冲突/)
+  await assert.rejects(run([left, chair, move('item1', 500)]), /冲突/)
+  await assert.rejects(run([move('item0', 0, 500)]), /边界.*冲突/)
+  assert.equal(entities(base)[0].x, 3000)
+})
+
+test('explicit group move includes every named chair and preserves spacing without guessing subsets', async () => {
+  const base = diningRoom()
+  const steps = groupTranslation('把餐桌和所有餐椅整体向左移动50厘米', base)
+  assert.deepEqual(steps, base.furniture.map(f => move(f.id, -500)))
+  const run = await runAgentPlan({base, steps, settings: diningSettings})
+  assert.deepEqual(entities(run.plan).map(i => i.x), [2500, 1775, 3225, 3825])
+  assert.equal(groupTranslation('把餐桌和两把餐椅整体向左移动50厘米', base), undefined)
+  assert.equal(groupTranslation('不要把餐桌和所有餐椅整体向左移动50厘米', base), undefined)
 })
