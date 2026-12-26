@@ -1,5 +1,5 @@
 <script setup>
-import { checkConflicts, runSpatialTask } from '../../shared/planning/spatialTask.js'
+import { checkConflicts, planSpatialTask,doorSearch } from '../../shared/planning/spatialTask.js'
 import { frontAngle } from '../../shared/layouts/relations.js'
 import { openings, alignmentRules, measureAlignment, alignmentText } from '../../shared/layouts/alignment.js'
 import { apiFetch } from '../utils/login.js'
@@ -494,7 +494,7 @@ function optimize(limits = {}, info = null, request = '', local = false, routeLa
         if (!data.result.alternatives.length)
           data.result.blocked = '「' + (routeLabel || route.name) + '」' + (data.result.blocked || '未找到更好的摆法，已保留当前布局。')
       }
-      if (data.result.spatial && data.result.alternatives.length) {
+      if (data.result.spatial && !limits.compound && data.result.alternatives.length) {
         rules=[...rules,{type:'preserveAccess',paths:data.result.routesToKeep,quote:'保留原来可达的各场景路线',persist:true}]
       }
       show(data.result,rules)
@@ -616,7 +616,13 @@ async function ask() {
       note.value='正在测量空间关系…'
       try{
         if(reference.error) throw Error(reference.error)
-        const run=await runSpatialTask({
+        const search=doorSearch(base,task,text,rules,snapshot)
+        if(search){
+          controller=null
+          optimize(search.limits,null,text,false,'',search.rules)
+          return
+        }
+        const run=await planSpatialTask({
           base,text,task,previous:rules,custom:!!props.source.custom,settings:snapshot,signal:job.signal,
           emit:event=>taskEvents.value.push(event),
           act:async feedback=>{
@@ -635,9 +641,11 @@ async function ask() {
           retryText.value=''
           return
         }
-        const moves=differences(entities(base),entities(run.plan)).map(m=>({...m,name:furniture.find(f=>f.id===m.id)?.name}))
-        show({trace:run.trace,notes:run.notes,spatial:true,relations:true,tested:run.attempt+1,original:floorStats(simulateFloor(base,snapshot)),
-          alternatives:[{plan:run.plan,stats:floorStats(run.simulation),moves,changed:moves.map(m=>m.id)}]},run.rules)
+        const alternatives=run.alternatives.map(row=>{
+          const moves=differences(entities(base),entities(row.plan)).map(m=>({...m,name:furniture.find(f=>f.id===m.id)?.name}))
+          return {plan:row.plan,stats:floorStats(row.simulation),moves,changed:moves.map(m=>m.id),facts:task.explore?row.facts:[],trace:task.explore?row.trace:undefined}
+        })
+        show({trace:run.trace,notes:run.notes,spatial:true,relations:true,tested:run.tested,elapsed:run.elapsed,original:floorStats(simulateFloor(base,snapshot)),alternatives},run.rules)
       }finally{
         if(taskId) void apiFetch('/cancel',{method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify({session:sessionStorage.zhijv,taskId})}).catch(()=>{})
@@ -903,7 +911,7 @@ defineExpose({
       <p v-if="busy && retryText">{{ retryText }}</p>
       <h3 v-if="trial">{{ index < 0 ? (previous ? '上一轮布局' : '原图') : '方案 ' + 'ABC'[index] + ' · 尚未应用' }}</h3>
       <p v-if="trial?.request">{{ trial.request }}</p>
-      <TaskProgress :events="trial?.trace || taskEvents" :busy="busy" />
+      <TaskProgress :events="candidate?.trace || trial?.trace || taskEvents" :busy="busy" />
       <p v-for="line in trial?.notes">{{line}}</p>
       <template v-if="trial?.relations && candidate">
         <p v-for="(rule,i) in trial.rules.filter(r=>r.type==='relation')" :key="i">
@@ -911,6 +919,8 @@ defineExpose({
         </p>
       </template>
       <p v-else-if="trial?.spatial && !trial.relations">本轮只调整门洞正对关系并复核通行，未执行其他专项优化。</p>
+      <p v-if="candidate && trial?.rules.some(r=>r.wide)">按 80 cm 模拟档复核，所测路线均可达。</p>
+      <p v-for="fact in candidate?.facts"  :key="fact">{{fact}}</p>
       <Verification :result="candidate?.verification" />
       <p v-if="candidate && diningCapacityNote(candidate.plan)" role="alert">{{ diningCapacityNote(candidate.plan) }}</p>
       <p v-if="trial?.route && candidate">重点路线 · {{ trial.route.name }}　{{ trial.route.before }} → {{ result.routes[trial.route.index]?.meters }} m</p>

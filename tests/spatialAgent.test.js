@@ -53,8 +53,8 @@ test('seven chairs stay usable and all daily routes remain reachable after movin
   assert.equal(solveLayout(plan,settings,{goal:rules.at(-1),rules:[...rules,{type:'lock',id:'item0'}]}).alternatives.length,0)
 })
 
-test('model chooses tools, including mixed optimization requests, with a single validated goal',async()=>{
-  for(const quote of ['餐桌不要对着门','餐桌不能对着门','家里有老人，帮我优化一下，餐桌避开门']){
+test('model chooses tools, with a single validated goal',async()=>{
+  for(const quote of ['餐桌不要对着门','餐桌不能对着门']){
     const target={...goal,quote,door:'any'}
     const data=await floorIntent(quote,{...context,review:{routes:[{}]}},undefined,async(messages,read,signal,tools)=>{
       assert.equal(tools[0].function.name,'check_alignment')

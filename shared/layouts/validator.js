@@ -1,3 +1,4 @@
+import { clauses as splitClauses } from '../planning/clauses.js'
 import { observe, spatialScene } from './relations.js'
 import { lostRoutes } from '../simulation/protectedRoutes.js'
 import { measureAlignment, alignmentText } from './alignment.js'
@@ -63,9 +64,7 @@ export function requirements(text, plan, ref, inherited = []) {
   const items = entities(plan)
   const rules = inherited.filter((r) => r.persist)
   let focus = ref.id
-  const clauses = text
-    .replace(/\s+/g, '')
-    .split(/[，,。；;！!]|然后|并且|同时|但是?|并(?=确保|保证|保持|让|将|把|锁定|保留)|再(?=往|向|朝)/)
+  const clauses = splitClauses(text.replace(/\s+/g, ''))
   if (ref.sameDirection && ref.last?.length === 1) {
     const { id, dx, dy } = ref.last[0]
     rules.push({ type: 'direction', id, dx, dy, quote: '沿用上次移动方向' })
@@ -274,7 +273,7 @@ export function verifyRequirements(before, after, rules, settings = {}) {
           if (!Array.isArray(r.paths)) break
           const lost=lostRoutes(after,r.paths,settings)
           pass=lost.length===0
-          detail=lost.length ? lost.length+' 条原有路线受阻' : '日常、夜间、聚餐和已选路线无新增受阻'
+          detail=r.wide ? '80 cm 模拟档可达 '+(r.paths.length-lost.length)+'/'+r.paths.length+' 条路线' : lost.length ? lost.length+' 条原有路线受阻' : '日常、夜间、聚餐和已选路线无新增受阻'
           break
         }
         case 'relation': {

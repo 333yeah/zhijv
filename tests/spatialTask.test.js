@@ -137,7 +137,7 @@ test('sample shares read-only queries and keeps the table chair footprint explic
   assert.match(result.reply, /重叠 0 mm/)
   assert.equal(w.proposals.length, 0)
 })
-test('sample reuses measurement, rollback, preview and confirmation without applying directly', async () => {
+test('sample computes a declared shift without a second request and rechecks on confirmation', async () => {
   const text = '沙发右移20厘米'
   const id = initial.find((i) => i.key === 'sofa').id
   const w = startTrial(initial, text)
@@ -147,8 +147,6 @@ test('sample reuses measurement, rollback, preview and confirmation without appl
       goals: [{ relation: 'shiftX', id, value: 200, expected: true, quote: text }],
       unhandledRelations: [],
     }),
-    call('propose_steps', { steps: move(100, 0, id) }),
-    call('propose_steps', { steps: move(200, 0, id) }),
   ]
   const result = await chat(
     initial,
@@ -156,7 +154,10 @@ test('sample reuses measurement, rollback, preview and confirmation without appl
     text,
     null,
     () => {},
-    async () => answers.shift(),
+    async () => {
+      assert.ok(answers.length)
+      return answers.shift()
+    },
     true,
     settings,
     undefined,

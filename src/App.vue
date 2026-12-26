@@ -564,6 +564,8 @@ async function send(text, fromComposer = false, priority = settings.value.priori
             trialStack.value = [...trialStack.value.slice(-4),preview.value]
           } else if (proposal) trialStack.value = []
           if (proposal) setPreview(trial || null)
+          // A later rejected layout must not mark the selected draft as rolled back.
+          if (trial?.optimization?.spatial) steps.value = trial.trace
           if (trial) {
             if (sample3d.value) showSimulation(false)
             else openLibrary()
@@ -739,7 +741,7 @@ onMounted(() => action('state'))
             </button>
           </div>
           <template v-for="(m, j) in layout.history" :key="j">
-            <TaskProgress v-if="!pending && j===layout.history.length-1" :events="steps"/>
+            <TaskProgress v-if="!pending && j===layout.history.length-1" :events="preview?.optimization?.spatial ? preview.optimization.alternatives.find(r=>r.candidateId===preview.candidateId)?.trace : steps"/>
             <details v-if="!pending && j === layout.history.length - 1 && steps.length > 1 && !steps.some(s=>s.phase==='plan')">
               <summary><Check />查看工具调用</summary>
               <div v-for="(s,n) in steps.slice(1).filter((s) => !s.tested)" :key="n">
@@ -801,7 +803,7 @@ onMounted(() => action('state'))
           <button class="primary show-preview" v-if="preview && !busy" @click="openLibrary()">
             {{
               preview.optimization
-                ? '查看 ' + preview.optimization.alternatives.length + ' 套通行优化方案'
+                ? '查看 ' + preview.optimization.alternatives.length + (preview.optimization.spatial ? ' 套空间试摆方案' : ' 套通行优化方案')
                 : '查看 AI 试摆'
             }}
             · {{ scenarios[preview.settings.scene].name }} {{ preview.settings.width / 10 }} cm

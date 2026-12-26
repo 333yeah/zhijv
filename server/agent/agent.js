@@ -1,5 +1,6 @@
+import { clauses } from '../../shared/planning/clauses.js'
 import { spatialScene } from '../../shared/layouts/relations.js'
-import { checkConflicts, runSpatialTask } from '../../shared/planning/spatialTask.js'
+import { checkConflicts, planSpatialTask } from '../../shared/planning/spatialTask.js'
 import { spatialTurn, spatialPrompt, relationPrompt, requestActions, relationTool } from './spatialTools.js'
 import { planInstructions, planSteps } from '../../shared/layouts/planSchema.js'
 import { runAgentPlan, repairLimit } from '../../shared/planning/planner.js'
@@ -206,7 +207,7 @@ export async function floorIntent(text, context, signal, ask = deepseek) {
   }
   const messages = [
     { role: 'system', content: floorSystem + (spatial ? spatialPrompt + relationPrompt : '') + (guided ? '。通行优化优先采用review里的场景和宽度，保留用户指定条件。' : '') },
-    { role: 'user', content: JSON.stringify({ context, request: text }) },
+    { role: 'user', content: JSON.stringify({ context, request: text, ...(spatial?{clauses:clauses(text)}:{}) }) },
   ]
   const turn = spatial ? await spatialTurn(messages,context,text,signal,ask,floorTool) : null
   if (turn && !turn.response) return turn
@@ -445,7 +446,7 @@ export async function chat(
   const goal = goalFor(text)
   const scene=spatialScene(base)
   const spatialContext={
-    openings:scene.doors, rooms,
+    openings:scene.doors, rooms, clauses:clauses(text),
     furniture:scene.items.map(({parts,point,...item})=>({...item,center:point})),
   }
   const simulationPrompt =
@@ -488,7 +489,7 @@ export async function chat(
         if(round>=4 || msg.tool_calls.length!==1 || operations.length || failures.size || proposal)
           throw Error('请单独提交空间目标。')
         const task=JSON.parse(msg.tool_calls[0].function.arguments)
-        const run=await runSpatialTask({
+        const run=await planSpatialTask({
           base,text,settings:current,task,signal,previous:rules,budget:3-round,
           emit:event=>emit({...event,tool:'spatial_task'}),
           act:feedback=>requestActions(spatialContext,task,feedback,signal,ask),
@@ -496,6 +497,18 @@ export async function chat(
         signal?.throwIfAborted()
         if(!run.plan) return finish(run.notes.join('。'))
         rules.splice(0,rules.length,...run.rules)
+        if(task.explore){
+          const alternatives=run.alternatives.map((row,i)=>({
+            ...workspace.evaluate(row.plan,current),actions:row.actions,name:'方案 '+'ABC'[i],
+            facts:row.facts,trace:row.trace
+          })).filter(row=>row.verification.passed)
+          if(!alternatives.length)throw Error('没有候选通过需求复核。')
+          workspace.retain(alternatives)
+          const preview={...alternatives[0],optimization:{spatial:true,alternatives,tested:run.tested,elapsed:run.elapsed}}
+          emit({tool:'spatial_task',step:'已核验 '+alternatives.length+' 套方案，等待确认',preview})
+          return {next:list,log:[],reply:[...run.notes,'试摆 '+run.tested+' 套，保留 '+alternatives.length+' 套，尚未应用。',
+            ...alternatives.map(r=>r.name+' · '+r.facts.join('，'))].join('\n')}
+        }
         proposal={...workspace.evaluate(run.plan,current),trace:run.trace}
         memory=rememberChanges(memory,base,run.plan)
         operations.push(...run.actions)

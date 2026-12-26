@@ -345,7 +345,7 @@ function pick(side, id) {
     @cancel.prevent="emit('close')"
   >
       <div class="library-top">
-        <h3 id="library-title" v-if="run"><WandSparkles />{{ run.guidance ? "布局建议" : "通行优化" }}</h3>
+        <h3 id="library-title" v-if="run"><WandSparkles />{{ run.spatial ? "空间试摆" : run.guidance ? "布局建议" : "通行优化" }}</h3>
         <h3 id="library-title" v-else>
           {{ compare ? '修改前后对比' : preview ? 'AI 候选方案' : saveMode ? '保存当前方案' : '方案库' }}
         </h3>
@@ -369,17 +369,23 @@ function pick(side, id) {
             @click="pickTrial(p)"
             :aria-label="p.name"
           >
+            <template v-if="run.spatial">
+              <strong>{{ p.name }}</strong>
+              <small v-for="fact in p.facts" :key="fact">{{ fact }}</small>
+            </template>
+            <template v-else>
             <span>{{ p.name }}</span><strong>{{ p.stats.score }} <small>分</small></strong>
             <small
               ><template v-if="p.day">等待 {{ p.day.seconds }} 秒 · </template><template v-else>移动 {{ p.actions.length }} 件 · </template>
               <span style="white-space: nowrap">{{ p.moveMm / 10 }} cm</span></small
             >
+            </template>
           </button>
         </div>
         <Guidance v-if="run.guidance && selectedTrial" :info="run.guidance"
           :before="current.id === 'now' ? a : null" :after="other?.trial ? b : null"
           :facts="selectedTrial.facts" :changes="selectedTrial.changes" />
-        <div v-else-if="selectedTrial" class="rationale">
+        <div v-else-if="selectedTrial && !run.spatial" class="rationale">
           <b>{{ selectedTrial.name }}</b> {{ selectedTrial.reason }}。
           <span v-if="selectedTrial.stats.issues" class="loss">仍有 {{ selectedTrial.stats.issues }} 处冲突。</span>
           <span v-if="selectedTrial.stats.trips < selectedTrial.stats.total"
@@ -596,7 +602,7 @@ function pick(side, id) {
             </article>
           </div>
         </section>
-        <details v-if="run" class="audit">
+        <details v-if="run && !run.spatial" class="audit">
           <summary>
             诊断与复测记录 · {{ run.rounds.filter((r) => r.count).length }} 轮搜索 · {{ run.tested }} 套{{
               checks.length ? ' · ' + checks.length + ' 组场景与宽度通过复核' : ''
