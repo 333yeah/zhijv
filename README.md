@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/zhiju.png" width="100%" alt="智居 · AI 家具布局与生活模拟助手，三居室样板房的 3D 鸟瞰图">
+  <img src="docs/readme/hero-95e9a6b4.png" width="100%" alt="智居 · AI 家具布局与生活模拟助手，三居室样板房的 3D 鸟瞰图">
 </p>
 
 <p align="center">
@@ -17,9 +17,9 @@
 
 在三居室样板房里，餐桌与橱柜的净距从 **54.5 cm** 增至 **79.5 cm**。用「日常起居」的 8 条路线复测，原先过不去的两条路线在 65 cm 档都能走通了。
 
-| [移动前](docs/pressure-before.png) | [餐桌上移 25 cm 后](docs/pressure-after.png) |
+| [移动前](docs/readme/before-26f32dac.png) | [餐桌上移 25 cm 后](docs/readme/after-08c0d612.png) |
 | :---: | :---: |
-| ![原布局的通行压力图](docs/pressure-before.png) | ![调整后的通行压力图](docs/pressure-after.png) |
+| ![原布局的通行压力图](docs/readme/before-26f32dac.png) | ![调整后的通行压力图](docs/readme/after-08c0d612.png) |
 | 65 cm 档 · **6 / 8** 条可达 | 65 cm 档 · **8 / 8** 条可达 |
 
 如果要求净距至少 80 cm，这次试摆还差 **5 mm**。智居会标出未满足的条件，保留原图。把通行测试也调到 80 cm，调整前后仍然都只有 4 条路线可达。
@@ -56,7 +56,7 @@ npm start
 | 它离橱柜还有多远？ | 在餐桌试摆方案上追问，再问一次「原图呢」，比较两次测量。 |
 | 家里有老人，帮我优化一下。 | 查看重点路线、家具搬动量和通行复测结果，再决定采用哪个方案。 |
 
-![候选方案中的家具位置与原布局对比](docs/compare.png)
+![候选方案中的家具位置与原布局对比](docs/readme/compare-2c8c8736.png)
 
 **确认应用前，可以继续试摆或放弃方案。** 也可以直接拖动家具，在 2D 里量距离，切到 3D 看空间关系。保存为智居 JSON 后，可以重新载入并继续调整。
 
