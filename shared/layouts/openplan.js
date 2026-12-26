@@ -102,7 +102,7 @@ export function readFloor(doc) {
       if (used.has(o.id)) fail('门洞与多段墙重合')
       used.add(o.id)
       cuts.push([u, v])
-      doors.push({ width: w, parts: strip(u, v), zone: strip(u, v, Math.max(half, 300)) })
+      doors.push({ id: o.id, horizontal, width: w, parts: strip(u, v), zone: strip(u, v, Math.max(half, 300)) })
     }
     let cursor = start
     for (const [u, v] of cuts.sort((a, b) => a[0] - b[0])) {

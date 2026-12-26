@@ -139,6 +139,31 @@ function slots(plan, group, anchors) {
   const room = plan.rooms[item.room]
   const [l, t, r, b] = roomBounds(plan, room)
   const options = []
+  // A newly added dining chair needs a table anchor, not a wall slot.
+  if (diningSeat.test(item.name) && item.wall === 'any' && plan.furniture.some(f=>diningTable.test(f.name))) {
+    for (const table of plan.furniture.filter(f=>diningTable.test(f.name))) {
+      const [left,top,right,bottom]=envelope(table.parts)
+      if(left<l || right>r || top<t || bottom>b) continue
+      for (let side=0;side<4;side++) {
+        const width=side%2 ? item.depth : item.width
+        const depth=side%2 ? item.width : item.depth
+        for (const fraction of [0.5,0.2,0.8]) {
+          const x=Math.round(side%2 ? (side===1 ? right+50+width/2 : left-50-width/2) : left+(right-left)*fraction)
+          const y=Math.round(side%2 ? top+(bottom-top)*fraction : (side===0 ? top-50-depth/2 : bottom+50+depth/2))
+          const piece={name:item.name,x,y,width,depth,angle:side*90}
+          let next
+          try { next=placeRectangle(plan,piece) } catch { continue }
+          if (diningIssues(next).length) continue
+          const polygons=next.furniture.at(-1).parts
+          const [a,c,u,v]=envelope(polygons)
+          if(a<l || c<t || u>r || v>b) continue
+          options.push({wall:walls[side],pieces:[piece],polygons,pulls:[pullZone([a,c,u,v],side)],
+            bound:polygons[0],x,y,room:item.room,name:item.name,tightSeats:0,cost:0})
+        }
+      }
+    }
+    return options
+  }
   for (const parts of assemblies(group)) {
     for (let turn = 0; turn < 4; turn++) {
       const wall = walls[turn]

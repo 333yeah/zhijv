@@ -1,3 +1,4 @@
+import { measureAlignment, alignmentText } from './alignment.js'
 import { entities, differences, mentions } from '../planning/spatialMemory.js'
 import { diningIssues } from './dining.js'
 import { inspect, measure, blocked, wallNames } from './layout.js'
@@ -267,6 +268,20 @@ export function verifyRequirements(before, after, rules, settings = {}) {
     let pass, detail
     try {
       switch (r.type) {
+        case 'preserveAccess': {
+          if (sample || !Array.isArray(r.paths)) break
+          const grid=externalGrid(after)
+          const lost=r.paths.filter(({from,to,width})=>analyzePath(grid,from,to,width).reason)
+          pass=lost.length===0
+          detail=lost.length ? lost.length+' 条原有路线受阻' : '日常、夜间、聚餐和已选路线无新增受阻'
+          break
+        }
+        case 'alignment': {
+          const rows = measureAlignment(after,r.id,r.door)
+          pass = rows.some(row=>row.aligned) === r.expected
+          detail = b.name + ' · ' + alignmentText(rows)
+          break
+        }
         case 'lock':
           if (a) pass = !!b && !changes.some((c) => c.id === r.id)
           detail = a?.name

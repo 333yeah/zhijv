@@ -1,3 +1,4 @@
+import { spatialTurn, spatialPrompt } from './spatialTools.js'
 import { planInstructions, planSteps } from '../../shared/layouts/planSchema.js'
 import { runAgentPlan, repairLimit } from '../../shared/planning/planner.js'
 import { findFreeSpace } from '../../shared/layouts/placement.js'
@@ -194,15 +195,19 @@ export async function floorIntent(text, context, signal, ask = deepseek) {
   const key = goalFor(text)
   const review = context?.review
   const guided = key && review && Array.isArray(review.routes) && review.routes.length && review.routes.length <= 8
-  const simple = guided && simpleGoal(text) && !review.blank && !context.repair
+  const spatial = context?.openings?.length && context.furniture?.length
+  const simple = !spatial && guided && simpleGoal(text) && !review.blank && !context.repair
   if (simple) return {
     intent: { action:'optimize', scene:goals[key].scene, width:goals[key].width },
     guidance: await research(key, review.routes, ask, signal, undefined, text),
   }
-  const response = await ask([
-    { role: 'system', content: floorSystem + (guided ? '。通行优化优先采用review里的场景和宽度，保留用户指定条件。' : '') },
+  const messages = [
+    { role: 'system', content: floorSystem + (spatial ? spatialPrompt : '') + (guided ? '。通行优化优先采用review里的场景和宽度，保留用户指定条件。' : '') },
     { role: 'user', content: JSON.stringify({ context, request: text }) },
-  ], true, signal, [floorTool])
+  ]
+  const turn = spatial ? await spatialTurn(messages,context,text,signal,ask,floorTool) : null
+  if (turn && !turn.response) return turn
+  const response = turn?.response ?? await ask(messages,true,signal,[floorTool])
   const calls = response.tool_calls || []
   if (!calls.length) return { notice: response.content || '请补充具体需求。' }
   if (calls.length !== 1 || calls[0].function.name !== 'floor_task') throw Error('模型未返回单个可验证操作')

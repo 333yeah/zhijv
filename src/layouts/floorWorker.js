@@ -1,3 +1,4 @@
+import { solveLayout } from './solveLayout.js'
 import { verifyRequirements, verificationText } from '../../shared/layouts/validator.js'
 import { furnish, regroup, optimizeLayout } from './furnish.js'
 import { optimizeFloor } from '../../shared/simulation/floorSimulation.js'
@@ -31,11 +32,11 @@ self.onmessage = ({ data }) => {
       },
     }
     const report = (tested, tradeoff) => self.postMessage({ tested, retry: !!tradeoff })
-    const search = limits.action === 'regroup' ? regroup : data.custom ? optimizeLayout : optimizeFloor
+    const search = limits.action === 'solve_layout' ? solveLayout : limits.action === 'regroup' ? regroup : data.custom ? optimizeLayout : optimizeFloor
     const result =
       limits.action === 'furnish'
         ? furnish(plan, settings, limits, report, ranking, data.request, data.prefs)
-        : search(plan, settings, { ...limits, prefs: data.prefs }, report, ranking)
+        : search(plan, settings, { ...limits, rules:data.rules, prefs: data.prefs }, report, ranking)
     if (data.local && result.alternatives.length && !result.tradeoff)
       result.tradeoff = '已使用本地基础家具组合，按房间逐一试摆。'
     if (!result.alternatives.length && rejected) result.blocked = '已保留原图。' + rejected

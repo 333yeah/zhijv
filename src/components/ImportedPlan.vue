@@ -1,4 +1,5 @@
 <script setup>
+import { openings, alignmentRules, measureAlignment, alignmentText } from '../../shared/layouts/alignment.js'
 import { apiFetch } from '../utils/login.js'
 import { diningCapacityNote, diningIssues, diningTable, diningSeat } from '../../shared/layouts/dining.js'
 import HabitPanel from './HabitPanel.vue'
@@ -174,6 +175,8 @@ function editPicked(rotate) {
 }
 const error = ref('')
 const note = ref('')
+const entranceRetry = shallowRef(null)
+const checkedDoor = ref(null)
 const busy = ref(false)
 const query = ref(state.query || '')
 const retryText = ref('')
@@ -299,6 +302,8 @@ watch(
   { immediate: true },
 )
 function discard() {
+  entranceRetry.value = null
+  checkedDoor.value = null
   taskEvents.value = []
   guidance.value = null
   trial.value = null
@@ -460,6 +465,7 @@ function optimize(limits = {}, info = null, request = '', local = false, routeLa
   const locks = rules.filter(r=>r.type==='lock' && !r.soft && r.id).map(r=>r.id)
   if (locks.length && limits.action!=='furnish') limits = {...limits,lockedIds:[...new Set([...(limits.lockedIds || []),...locks])]}
   discard()
+  checkedDoor.value = limits.goal?.door
   retryText.value = request
   guidance.value = info
   if (info && limits.action === 'optimize') limits = {...limits,focus:info.focus}
@@ -480,7 +486,23 @@ function optimize(limits = {}, info = null, request = '', local = false, routeLa
         if (!data.result.alternatives.length)
           data.result.blocked = '「' + (routeLabel || route.name) + '」' + (data.result.blocked || '未找到更好的摆法，已保留当前布局。')
       }
+      if (data.result.spatial && data.result.alternatives.length) {
+        rules=[...rules,{type:'preserveAccess',paths:data.result.routesToKeep,quote:'保留原来可达的各场景路线',persist:true}]
+      }
       show(data.result,rules)
+      const goal = limits.goal
+      if (!data.result.alternatives.length && goal?.door === 'any' && !goal.expected && data.result.offerEntrance) {
+        const entries = openings(original.value).filter(d => d.exterior)
+        if (entries.length === 1) {
+          const base = original.value
+          entranceRetry.value = () => {
+            if (busy.value || original.value !== base) return
+            const narrowed = { ...goal, door: entries[0].id, quote: goal.quote + '（只避开入户门）' }
+            optimize({action:'solve_layout', goal:narrowed}, null, narrowed.quote, false, '',
+              rules.filter(r=>r.type!=='diningAccess').map(r=>r===goal ? narrowed : r))
+          }
+        }
+      }
     }
     else if (data.checked) note.value = '正在按家庭作息复测第 ' + data.checked + ' 套…'
     else note.value = (data.retry ? '正在调整选配家具，复测第 ' : '正在试摆第 ') + data.tested + ' 套…'
@@ -500,8 +522,9 @@ async function ask() {
   const text = query.value.trim()
   if (!text || busy.value) return
   const reference = resolveReference(text,entities(original.value),selected.value,memory.value)
+  const spatial = original.value.doors.length && original.value.furniture.length
   const group = groupTranslation(text, original.value)
-  if (reference.error && !group) {
+  if (!spatial && reference.error && !group) {
     error.value = reference.error
     return
   }
@@ -528,6 +551,7 @@ async function ask() {
     const nextPrefs = learn(prefs.value,text)
     const context = {
       reference, requirements:rules, diningIssues:diningIssues(original.value),
+      openings: openings(original.value),
       doorZones: original.value.doors.map(d => envelope([d.zone])),
       catalog: props.source.custom ? Object.entries(catalog).map(([k,[name,,w,h]])=>[k,name,w,h]) : undefined,
       recentTrials: history.value.slice(-3).map(({ trial, index }) => ({
@@ -566,7 +590,7 @@ async function ask() {
     }
     // General optimization is a search problem. Don't let a guessed list
     // of translations replace candidate generation and simulation.
-    const auto = !blank.value && /^(?:请|帮我|请帮我)?(?:自动|自主)?(?:优化|改善|改进)(?:一下)?(?:这个家|全屋|整体|当前|房子|家具|的)*(?:布局|通行体验|通行|动线)?[。！!]?$/.test(text)
+    const auto = !spatial && !blank.value && /^(?:请|帮我|请帮我)?(?:自动|自主)?(?:优化|改善|改进)(?:一下)?(?:这个家|全屋|整体|当前|房子|家具|的)*(?:布局|通行体验|通行|动线)?[。！!]?$/.test(text)
     const data = auto ? {intent:{action:'optimize'}} : group ? { intent: { action: 'plan', steps: group } } : await requestPlan()
     if (job !== controller) return
     controller = null
@@ -577,12 +601,29 @@ async function ask() {
       note.value = data.notice
       return
     }
+    if (data.spatial) {
+      const {goal,query}=data.spatial
+      const plan=original.value
+      const constraints=alignmentRules(plan,text,goal,rules)
+      checkedDoor.value=goal.door
+      const rows=measureAlignment(plan,goal.subject,goal.door)
+      const label=furniture.find(f=>f.id===goal.subject).name
+      if (query || (rows.some(r=>r.aligned)===goal.expected && verifyRequirements(plan,plan,constraints,settings.value).passed)) {
+        note.value=label+' · '+alignmentText(rows)+(query?'':'，已满足门洞要求，未移动或执行其他优化。')
+        retryText.value=''
+        return
+      }
+      const target=constraints.at(-1)
+      optimize({action:'solve_layout',goal:target},null,text,false,'',constraints)
+      return
+    }
+    if (reference.error && spatial && !group) throw Error(reference.error)
     const intent = validateIntent(data.intent, original.value, text, memory.value.last, reference)
     if (['optimize','furnish','plan','move'].includes(intent.action)) updatePrefs(learn({...prefs.value,...data.prefs},text))
     const next = JSON.parse(JSON.stringify(settings.value))
     for (const k of ['scene', 'view', 'width', 'people', 'speed', 'interval'])
       if (intent[k] != null) next[k] = intent[k]
-    if (intent.fromRoom != null)
+    if (intent.fromRoom != null && (!intent.scene || intent.scene==='custom'))
       Object.assign(next, {
         scene: 'custom',
         from: point(rooms[intent.fromRoom]),
@@ -689,7 +730,7 @@ defineExpose({
         <rect :width="plan.width" :height="plan.height" fill="#fbf7ef" />
         <polygon v-for="wall in plan.walls" :points="wall.join(' ')" fill="#364155" />
         <polygon v-for="win in plan.windows" :points="win.join(' ')" fill="#dbeaf4" stroke="#526579" stroke-width="18" />
-        <polygon v-for="d in plan.doors" :points="d.parts.join(' ')" fill="#b3e5db" />
+        <polygon v-for="(d,i) in plan.doors" :points="d.parts.join(' ')" :fill="checkedDoor==='any' || checkedDoor===(d.id ?? 'opening-'+i) ? '#ffac42' : '#b3e5db'" />
         <g
           v-for="{ f, symbol } in symbols"
           :key="f.id"
@@ -820,11 +861,13 @@ defineExpose({
       <p v-if="trial?.request">{{ trial.request }}</p>
       <TaskProgress :events="trial?.trace || taskEvents" :busy="busy" />
       <p v-for="line in trial?.notes">{{line}}</p>
+      <p v-if="trial?.spatial">本轮只调整门洞正对关系并复核通行，未执行其他专项优化。</p>
       <Verification :result="candidate?.verification" />
       <p v-if="candidate && diningCapacityNote(candidate.plan)" role="alert">{{ diningCapacityNote(candidate.plan) }}</p>
       <p v-if="trial?.route && candidate">重点路线 · {{ trial.route.name }}　{{ trial.route.before }} → {{ result.routes[trial.route.index]?.meters }} m</p>
       <p role="alert" v-if="error">{{ error }}</p>
       <p role="status" v-if="note">{{ note }}</p>
+      <button v-if="note && entranceRetry && !busy" @click="entranceRetry()">只避开入户门，重新试摆</button>
       <Guidance v-if="guidance && !busy" :info="guidance" :before="baseline" :after="candidate && result" />
       <DayResult v-if="trial" :run="trial" :row="candidate" />
       <div v-if="trial" class="candidates">
@@ -840,7 +883,9 @@ defineExpose({
           <strong>{{ trial.trace ? "调整预览" : "移动预览" }}</strong>
           <div class="choices">
             <button :aria-pressed="index === -1" @click="index = -1">{{ previous ? '上轮' : '原图' }}</button>
-            <button :aria-pressed="index === 0" @click="index = 0">移动后</button>
+            <button v-for="(_,i) in trial.alternatives" :key="i" :aria-pressed="index === i" @click="index = i">
+              {{ trial.alternatives.length === 1 ? '移动后' : '方案 ' + 'ABC'[i] }}
+            </button>
           </div>
         </template>
         <template v-if="candidate">
@@ -882,6 +927,7 @@ defineExpose({
             评分 {{ trial.original.score ?? '—' }} → {{ candidate.stats.score ?? '—' }} · 可达
             {{ trial.original.passed }} → {{ candidate.stats.passed }} 条
           </p>
+          <p v-if="trial.spatial">累计动线 {{ trial.original.meters.toFixed(2) }} → {{ candidate.stats.meters.toFixed(2) }} m（{{candidate.stats.meters >= trial.original.meters ? '多走' : '少走'}} {{Math.abs(candidate.stats.meters-trial.original.meters).toFixed(2)}} m）</p>
           <p v-if="!trial.items">三档合计 {{ trial.original.all }} → {{ candidate.stats.all }} 条可达</p>
         </template>
         <div class="choices">

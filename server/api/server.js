@@ -220,7 +220,7 @@ export function createAppServer(config) {
       } catch (e) {
         if (controller.signal.aborted) return
         emit({
-          error: /^(DeepSeek|请在服务端|未找到|模型未|模拟超时|模拟中断)/.test(e.message)
+          error: e.code === 'SPATIAL_INPUT' || /^(DeepSeek|请在服务端|未找到|模型未|模拟超时|模拟中断)/.test(e.message)
             ? e.message
             : '模型连接超时或不可用，请重试。',
         })
