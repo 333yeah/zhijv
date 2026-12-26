@@ -602,8 +602,8 @@ onMounted(() => action('state'))
   <header :class="{ multi: projectOptions.length }">
     <div class="brand">
       <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
-        <path d="M2 14 16 3l14 11v14H2Z M16 3l-2 20" fill="none" stroke="currentColor"
-          stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" />
+        <path d="M2 14 16 3l14 11v14H2Z M12 28V18H22" fill="none" stroke="currentColor"
+          stroke-width="1.9" stroke-linejoin="round" />
       </svg>智居
     </div>
     <i />
