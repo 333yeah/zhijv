@@ -1,3 +1,5 @@
+import { observe, spatialScene } from './relations.js'
+import { lostRoutes } from '../simulation/protectedRoutes.js'
 import { measureAlignment, alignmentText } from './alignment.js'
 import { entities, differences, mentions } from '../planning/spatialMemory.js'
 import { diningIssues } from './dining.js'
@@ -269,11 +271,24 @@ export function verifyRequirements(before, after, rules, settings = {}) {
     try {
       switch (r.type) {
         case 'preserveAccess': {
-          if (sample || !Array.isArray(r.paths)) break
-          const grid=externalGrid(after)
-          const lost=r.paths.filter(({from,to,width})=>analyzePath(grid,from,to,width).reason)
+          if (!Array.isArray(r.paths)) break
+          const lost=lostRoutes(after,r.paths,settings)
           pass=lost.length===0
           detail=lost.length ? lost.length+' 条原有路线受阻' : '日常、夜间、聚餐和已选路线无新增受阻'
+          break
+        }
+        case 'relation': {
+          const fact=observe(spatialScene(after),r)
+          if(typeof fact.actual==='boolean') pass=fact.actual===r.expected
+          detail=fact.detail
+          break
+        }
+        case 'spatialScope': {
+          pass=changes.every(c=>c.op==='change' && !original(c.id)?.fixed &&
+            ((!c.dx && !c.dy) || r.move.includes(c.id)) &&
+            (!c.angle || r.rotate.includes(c.id)) &&
+            (r.move.includes(c.id) || r.rotate.includes(c.id)))
+          detail='仅调整 '+[...new Set([...r.move,...r.rotate])].map(id=>original(id)?.name).join('、')
           break
         }
         case 'alignment': {

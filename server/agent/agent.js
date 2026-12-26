@@ -1,4 +1,6 @@
-import { spatialTurn, spatialPrompt } from './spatialTools.js'
+import { spatialScene } from '../../shared/layouts/relations.js'
+import { checkConflicts, runSpatialTask } from '../../shared/planning/spatialTask.js'
+import { spatialTurn, spatialPrompt, relationPrompt, requestActions, relationTool } from './spatialTools.js'
 import { planInstructions, planSteps } from '../../shared/layouts/planSchema.js'
 import { runAgentPlan, repairLimit } from '../../shared/planning/planner.js'
 import { findFreeSpace } from '../../shared/layouts/placement.js'
@@ -144,6 +146,7 @@ const tools = [
   },
 ].map((fn) => ({ type: 'function', function: fn }))
 
+tools.push(relationTool)
 const schema = (name) => tools.find((t) => t.function.name === name).function.parameters
 Object.assign(schema('execute_plan').properties,schema('simulate_life').properties)
 for (const key of ['scene', 'width', 'from', 'to'])
@@ -195,14 +198,14 @@ export async function floorIntent(text, context, signal, ask = deepseek) {
   const key = goalFor(text)
   const review = context?.review
   const guided = key && review && Array.isArray(review.routes) && review.routes.length && review.routes.length <= 8
-  const spatial = context?.openings?.length && context.furniture?.length
+  const spatial = Array.isArray(context?.openings) && context.furniture?.length
   const simple = !spatial && guided && simpleGoal(text) && !review.blank && !context.repair
   if (simple) return {
     intent: { action:'optimize', scene:goals[key].scene, width:goals[key].width },
     guidance: await research(key, review.routes, ask, signal, undefined, text),
   }
   const messages = [
-    { role: 'system', content: floorSystem + (spatial ? spatialPrompt : '') + (guided ? '。通行优化优先采用review里的场景和宽度，保留用户指定条件。' : '') },
+    { role: 'system', content: floorSystem + (spatial ? spatialPrompt + relationPrompt : '') + (guided ? '。通行优化优先采用review里的场景和宽度，保留用户指定条件。' : '') },
     { role: 'user', content: JSON.stringify({ context, request: text }) },
   ]
   const turn = spatial ? await spatialTurn(messages,context,text,signal,ask,floorTool) : null
@@ -228,6 +231,10 @@ export async function floorIntent(text, context, signal, ask = deepseek) {
     return { intent, ...inferred, guidance:await research(key, review.routes, ask, signal, undefined, text) }
   }
   return { intent, ...inferred }
+}
+
+export function floorActions(job,feedback,signal,ask=deepseek){
+  return requestActions(job.context,job.task,feedback,signal,ask)
 }
 
 async function deepseek(messages, readOnly, signal, available = tools) {
@@ -377,6 +384,7 @@ export async function chat(
   workspace = startTrial(list,text,selected),
 ) {
   const {ref, rules, base} = workspace
+  try { checkConflicts(rules) } catch(e) { return {next:list,log:[],reply:e.message} }
   if (ref.error) return {next:list,log:[],reply:ref.error}
   let working = list, all = base, version = workspace.version
   let memory = workspace.memory, proposal, lastAnalysis, report = '', measurement = ''
@@ -435,11 +443,10 @@ export async function chat(
       frequencies: args.scene && args.scene !== current.scene ? null : current.frequencies,
     })
   const goal = goalFor(text)
-  if (goal && simpleGoal(text)) {
-    const { scene, width } = goals[goal]
-    const settings = config({scene, width, view:'routes'})
-    emit({ tool:'get_layout', step:'读取户型 · ' + scenarios[scene].name + ' ' + width / 10 + ' cm 预检' })
-    return runGoal(settings,{maxItems:1,dayRank,prefs},goal)
+  const scene=spatialScene(base)
+  const spatialContext={
+    openings:scene.doors, rooms,
+    furniture:scene.items.map(({parts,point,...item})=>({...item,center:point})),
   }
   const simulationPrompt =
     '当用户提出改善通行、自动优化家具布局、优化动线、推荐多套方案等目标且未给具体摆法，先 get_layout 再立即调用 optimize_layout，一次即可，系统自动循环复测。不得自行替用户指定范围或改变模拟参数，未提到参数时传空对象，不要先做单一试摆。保留指定的锁定家具、位移和场景限制。仅问分析或已给出具体移动指令时不调用自主优化。单一试摆时用check_collisions的actions及场景参数，before和after分别是原方案和候选模拟，用不超过150字的纯文本简述评分与可达变化，禁止Markdown表格。gap仅为路线附近局部边界间距，不是两家具整体净距，不能据此判断使用区达标，提醒点击方案对比后才应用。用户问步行、路线、生活模拟、人流热力图、拥堵、通行、空间压力、空间质量评分、开门角度、家具使用空间时，先get_layout，再调用simulate_life，不能用直线测距代替。指定两地点用custom，起夜用night。优先保留面板的重点路线和具体家具端点，用户具体指定某件家具时用 item: 后接真实 id 作为自选路线端点。多人避让时调用 simulate_life 的 crowd，结果为固定路径依次让行的估计。每条路线meters是单次距离，总meters是可达行程按预设次数累计距离。输出简短中文结论，区分热度和真实拥堵、开门冲突与开门后可达性，不要臆测卡点、尺寸或安全性。除非明确要求改图，只做分析。界面会自动切换到所选视图。当前场景参数：' +
@@ -449,10 +456,11 @@ export async function chat(
       role: 'system',
       content:
         prompt +
-        simulationPrompt +
+        simulationPrompt + relationPrompt +
+        '当前布局摘要已提供，涉及空间关系时直接调用 spatial_task，无需 get_layout，不可改用猜测位移。门洞正对用 aligned，target 为门 ID 或 any。其他操作仍按原流程。'+
         '多件操作、相对摆放、寻找位置后添置、编辑再测距或模拟等复合需求，读取布局后优先一次调用 execute_plan 提交完整计划。房间编号按 rooms 从0开始。明确只有一个移动、旋转可用 check_collisions。单问空位可用 find_free_space。不允许擅自更改操作对象，或为消除冲突而删除家具。'+
         '本轮基准、指代与约束如下。id为解析后的对象，last为最近变动，pair为上次测距。以当前图纸与本轮明确要求为准，不使用历史中已失效的对象。'+
-        JSON.stringify({version,ref,rules}) +
+        JSON.stringify({version,ref,rules,spatialContext}) +
         '本图当前偏好仅供优化排序，用户明确的指令优先，未列出的旧偏好不再使用。' + labels(prefs).map(([,value])=>value).join('、') +
         (readOnly
           ? '当前为候选方案模式。自主优化用 optimize_layout，具体的增删、移动或旋转用 check_collisions 的 actions 参数生成试摆。禁止直接修改，确认由用户在界面操作。回答纯分析问题时无需强调预检。'
@@ -475,6 +483,31 @@ export async function chat(
       throw error
     }
     if (!msg.tool_calls?.length) return finish(msg.content)
+    if (msg.tool_calls.some(call=>call.function.name==='spatial_task')) {
+      try {
+        if(round>=4 || msg.tool_calls.length!==1 || operations.length || failures.size || proposal)
+          throw Error('请单独提交空间目标。')
+        const task=JSON.parse(msg.tool_calls[0].function.arguments)
+        const run=await runSpatialTask({
+          base,text,settings:current,task,signal,previous:rules,budget:3-round,
+          emit:event=>emit({...event,tool:'spatial_task'}),
+          act:feedback=>requestActions(spatialContext,task,feedback,signal,ask),
+        })
+        signal?.throwIfAborted()
+        if(!run.plan) return finish(run.notes.join('。'))
+        rules.splice(0,rules.length,...run.rules)
+        proposal={...workspace.evaluate(run.plan,current),trace:run.trace}
+        memory=rememberChanges(memory,base,run.plan)
+        operations.push(...run.actions)
+        report=[...run.notes,trialReport(run.log,run.actions,summary(simulate(base,current)),summary(run.simulation)),
+          verificationText(proposal.verification)].join('\n')
+        return finish()
+      } catch(e) {
+        signal?.throwIfAborted()
+        failures.set('spatial_task',e.message)
+        return finish()
+      }
+    }
     if (failures.size || proposal && !proposal.verification.passed) {
       if (retryCount>=repairLimit) return finish()
       emit({tool:'repair',phase:'retry',step:'修正未通过的操作 · 第 '+(++retryCount)+' 次'})

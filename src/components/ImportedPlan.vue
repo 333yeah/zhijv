@@ -1,4 +1,6 @@
 <script setup>
+import { checkConflicts, runSpatialTask } from '../../shared/planning/spatialTask.js'
+import { frontAngle } from '../../shared/layouts/relations.js'
 import { openings, alignmentRules, measureAlignment, alignmentText } from '../../shared/layouts/alignment.js'
 import { apiFetch } from '../utils/login.js'
 import { diningCapacityNote, diningIssues, diningTable, diningSeat } from '../../shared/layouts/dining.js'
@@ -149,6 +151,12 @@ function clickPiece(e, f) {
   select(selected.value === f.id ? '' : f.id)
 }
 const picked = computed(() => original.value.furniture.find((f) => f.id === selected.value && !f.fixed))
+function confirmFront(event) {
+  const angle = Number(event.target.value)
+  if (!picked.value || !event.target.value || ![0,90,180,270].includes(angle)) return
+  const current = original.value
+  commit({...current,furniture:current.furniture.map(f=>f===picked.value ? {...f,angle,frontUnknown:false} : f)})
+}
 function editPicked(rotate) {
   const f = picked.value
   if (!f) return
@@ -522,7 +530,7 @@ async function ask() {
   const text = query.value.trim()
   if (!text || busy.value) return
   const reference = resolveReference(text,entities(original.value),selected.value,memory.value)
-  const spatial = original.value.doors.length && original.value.furniture.length
+  const spatial = original.value.furniture.length
   const group = groupTranslation(text, original.value)
   if (!spatial && reference.error && !group) {
     error.value = reference.error
@@ -548,6 +556,7 @@ async function ask() {
     optimize({ action: 'furnish', items: basic }, null, text, true, '', rules)
   }
   try {
+    checkConflicts(rules)
     const nextPrefs = learn(prefs.value,text)
     const context = {
       reference, requirements:rules, diningIssues:diningIssues(original.value),
@@ -567,7 +576,7 @@ async function ask() {
         const [l, t, u, v] = roomBounds(original.value, r)
         return [i, r.name, { box:[l,t,u,v], widthMm: u - l, depthMm: v - t }]
       }),
-      furniture: furniture.map((f) => ({ id: f.id, name: f.name, fixed: f.fixed, center: center(f),box:envelope(f.parts) })),
+      furniture: furniture.map((f) => ({ id: f.id, name: f.name, fixed: f.fixed, front:frontAngle(f), center: center(f),box:envelope(f.parts) })),
     }
     const key = goalFor(text)
     if (key) {
@@ -577,10 +586,10 @@ async function ask() {
       context.review = {scene, width, blank:blank.value, routes:routeFacts(measured)}
       note.value = '正在核对' + goals[key].title + '资料与本户型路线…'
     }
-    async function requestPlan(repair) {
+    async function requestPlan(repair,continuation) {
       const response = await apiFetch('/floor-chat', {
         method:'POST', headers:{'Content-Type':'application/json'},signal:job.signal,
-        body:JSON.stringify({session:sessionStorage.zhijv,text,context:{...context,repair}}),
+        body:JSON.stringify({session:sessionStorage.zhijv,text,...(continuation || {context:{...context,repair}})}),
       })
       const data = await response.json()
       job.signal.throwIfAborted()
@@ -588,10 +597,7 @@ async function ask() {
       if(data.error) throw Error(data.error)
       return data
     }
-    // General optimization is a search problem. Don't let a guessed list
-    // of translations replace candidate generation and simulation.
-    const auto = !spatial && !blank.value && /^(?:请|帮我|请帮我)?(?:自动|自主)?(?:优化|改善|改进)(?:一下)?(?:这个家|全屋|整体|当前|房子|家具|的)*(?:布局|通行体验|通行|动线)?[。！!]?$/.test(text)
-    const data = auto ? {intent:{action:'optimize'}} : group ? { intent: { action: 'plan', steps: group } } : await requestPlan()
+    const data = group ? { intent: { action: 'plan', steps: group } } : await requestPlan()
     if (job !== controller) return
     controller = null
     busy.value = false
@@ -601,9 +607,47 @@ async function ask() {
       note.value = data.notice
       return
     }
+    if(data.task){
+      const {task,taskId}=data
+      const base=original.value
+      const snapshot=JSON.parse(JSON.stringify(settings.value))
+      controller=job
+      busy.value=true
+      note.value='正在测量空间关系…'
+      try{
+        if(reference.error) throw Error(reference.error)
+        const run=await runSpatialTask({
+          base,text,task,previous:rules,custom:!!props.source.custom,settings:snapshot,signal:job.signal,
+          emit:event=>taskEvents.value.push(event),
+          act:async feedback=>{
+            if(!taskId) throw Error('空间试摆已过期，请重新提交。')
+            note.value='正在规划第 '+feedback.round+' 次试摆…'
+            const answer=await requestPlan(null,{task,taskId,feedback})
+            if(answer.taskId!==taskId || base!==original.value) throw Error('图纸或任务已改变，请重新提交。')
+            return answer.steps
+          }
+        })
+        if(job!==controller || base!==original.value)return
+        controller=null
+        busy.value=false
+        if(!run.plan){
+          note.value=run.notes.join('。')
+          retryText.value=''
+          return
+        }
+        const moves=differences(entities(base),entities(run.plan)).map(m=>({...m,name:furniture.find(f=>f.id===m.id)?.name}))
+        show({trace:run.trace,notes:run.notes,spatial:true,relations:true,tested:run.attempt+1,original:floorStats(simulateFloor(base,snapshot)),
+          alternatives:[{plan:run.plan,stats:floorStats(run.simulation),moves,changed:moves.map(m=>m.id)}]},run.rules)
+      }finally{
+        if(taskId) void apiFetch('/cancel',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({session:sessionStorage.zhijv,taskId})}).catch(()=>{})
+      }
+      return
+    }
     if (data.spatial) {
       const {goal,query}=data.spatial
       const plan=original.value
+      for(const lock of data.spatial.locks||[]) rules.push({type:'lock',id:lock.id,quote:lock.quote,persist:true})
       const constraints=alignmentRules(plan,text,goal,rules)
       checkedDoor.value=goal.door
       const rows=measureAlignment(plan,goal.subject,goal.door)
@@ -861,7 +905,12 @@ defineExpose({
       <p v-if="trial?.request">{{ trial.request }}</p>
       <TaskProgress :events="trial?.trace || taskEvents" :busy="busy" />
       <p v-for="line in trial?.notes">{{line}}</p>
-      <p v-if="trial?.spatial">本轮只调整门洞正对关系并复核通行，未执行其他专项优化。</p>
+      <template v-if="trial?.relations && candidate">
+        <p v-for="(rule,i) in trial.rules.filter(r=>r.type==='relation')" :key="i">
+          调整后 · {{candidate.verification.checks[trial.rules.indexOf(rule)+1]?.detail}}
+        </p>
+      </template>
+      <p v-else-if="trial?.spatial && !trial.relations">本轮只调整门洞正对关系并复核通行，未执行其他专项优化。</p>
       <Verification :result="candidate?.verification" />
       <p v-if="candidate && diningCapacityNote(candidate.plan)" role="alert">{{ diningCapacityNote(candidate.plan) }}</p>
       <p v-if="trial?.route && candidate">重点路线 · {{ trial.route.name }}　{{ trial.route.before }} → {{ result.routes[trial.route.index]?.meters }} m</p>
@@ -909,7 +958,7 @@ defineExpose({
             </details>
           </template>
           <p v-for="m in candidate.moves">
-            {{ m.name }} {{ m.dx ? (m.dx > 0 ? '右移' : '左移') + Math.abs(m.dx) + ' mm' : '' }}
+            {{ m.name }} {{ m.angle ? '旋转 ' + m.angle + '°' : '' }} {{ m.dx ? (m.dx > 0 ? '右移' : '左移') + Math.abs(m.dx) + ' mm' : '' }}
             {{ m.dy ? (m.dy > 0 ? '下移' : '上移') + Math.abs(m.dy) + ' mm' : '' }}
           </p>
           <p v-if="trial.regroup">
@@ -927,7 +976,7 @@ defineExpose({
             评分 {{ trial.original.score ?? '—' }} → {{ candidate.stats.score ?? '—' }} · 可达
             {{ trial.original.passed }} → {{ candidate.stats.passed }} 条
           </p>
-          <p v-if="trial.spatial">累计动线 {{ trial.original.meters.toFixed(2) }} → {{ candidate.stats.meters.toFixed(2) }} m（{{candidate.stats.meters >= trial.original.meters ? '多走' : '少走'}} {{Math.abs(candidate.stats.meters-trial.original.meters).toFixed(2)}} m）</p>
+          <p v-if="trial.spatial">累计动线 {{ trial.original.meters.toFixed(2) }} → {{ candidate.stats.meters.toFixed(2) }} m<span v-if="candidate.stats.meters !== trial.original.meters">（{{candidate.stats.meters > trial.original.meters ? '多走' : '少走'}} {{Math.abs(candidate.stats.meters-trial.original.meters).toFixed(2)}} m）</span></p>
           <p v-if="!trial.items">三档合计 {{ trial.original.all }} → {{ candidate.stats.all }} 条可达</p>
         </template>
         <div class="choices">
@@ -978,6 +1027,12 @@ defineExpose({
         />
         <div v-if="source.custom && !previous" class="choices">
           <template v-if="picked">
+            <label v-if="frontAngle({...picked,angle:0,frontUnknown:false})!=null">确认正面
+              <select :value="frontAngle(picked) ?? ''" @change="confirmFront">
+                <option value="" disabled>未知</option>
+                <option v-for="(label,i) in ['下','左','上','右']" :value="i*90">{{label}}</option>
+              </select>
+            </label>
             <button @click="editPicked(true)">旋转 90°</button>
             <button @click="editPicked(false)">移除所选</button>
           </template>

@@ -179,6 +179,8 @@ export async function runAgentPlan({
   emit = () => {},
   signal,
   replan,
+  singleAttempt = false,
+  onMeasured,
 }) {
   const original = validateSteps(steps)
   const intended = signature(original)
@@ -258,6 +260,7 @@ export async function runAgentPlan({
           detail += ' · ' + routes.filter((r) => !r.reason).length + '/' + routes.length + ' 条可达'
           if (!actions.length) notes.push(detail)
         } else if (op === 'verify_requirements') {
+          onMeasured?.(plan)
           verification = verifyRequirements(base, plan, rules, settings)
           if (
             index === expanded.length - 1 &&
@@ -328,7 +331,7 @@ export async function runAgentPlan({
         step: reason,
         verification,
       })
-      if (attempt === repairLimit || verification?.checks.some((c) => !c.soft && c.status === 'unknown'))
+      if (singleAttempt || attempt === repairLimit || verification?.checks.some((c) => !c.soft && c.status === 'unknown'))
         break
       const local = localRepair(steps, rules)
       let replacement = local

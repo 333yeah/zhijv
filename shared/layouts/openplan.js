@@ -14,7 +14,7 @@ function shape(node) {
   })
   if (key) {
     const [x, y] = offset(key, 0)
-    return { name: objects[key][0], parts: transform(localParts(key), { x, y, angle: 0 }) }
+    return { key, name: objects[key][0], parts: transform(localParts(key), { x, y, angle: 0 }) }
   }
   const depth = props.depth ?? props.length ?? props.height
   if (dimension(props.width) && dimension(depth))
@@ -163,6 +163,7 @@ export function readFloor(doc) {
       id: n.id,
       name: String(n.name || symbol.name).slice(0, 24),
       parts,
+      ...(symbol.key && Number.isFinite(n.rotation) ? {angle:n.rotation} : {}),
       fixed: n.locked === true || /bath|toilet|basin|kitchen/.test(n.kind),
     })
   }

@@ -449,7 +449,7 @@ function arrange(plan, chosen, source) {
     const [a, b, c, d] = envelope(f.parts)
     if (x !== a || y !== b || u !== c || v !== d || (f.angle != null && f.angle !== placed.angle))
       changed.push(f.id)
-    return placed
+    return f.angle==null || f.frontUnknown ? {...placed,frontUnknown:true} : placed
   })
   // Swapping identical seats or shifting an item by a few mm is not a new layout.
   const matches = source.furniture.slice()

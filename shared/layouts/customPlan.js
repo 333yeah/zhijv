@@ -36,6 +36,7 @@ ${JSON.stringify(examplePlan, null, 2)}
 3. doors 为门洞及开放通道，每项 [x1,y1,x2,y2]，两个端点必须在同一段墙中心线上，含入户门。水平门的 y 与墙一致，竖直门的 x 与墙一致。最多 60 个，不重叠。窗户不作为门洞。可选 windows 为窗户线段数组，坐标格式与 doors 相同，须位于墙中心线上，不能和门或其他窗重叠。看不清窗位就省略 windows，不要猜测。
 4. rooms 为房间标注，每项 ["名称",x,y]，取房间内可站立的空地，避开墙和家具，最多 60 个。前两个点用作默认通行测试。
 5. furniture 为清晰可辨的家具和设施，每项 ["名称",左上角x,左上角y,水平宽度,竖直深度,是否固定]，用轴对齐外框，最后一项是布尔值 true 或 false。最多 80 件，不越界、不压墙、不重叠。没有家具就用 []。
+若正面明确，可提供与 furniture 一一对应的 angles 数组，正面朝下为 0，左 90，上 180，右 270，不明用 null。
 6. 所有数组都要保留，无内容用 []。输出前逐项检查坐标、门洞归属、墙体连续性和各房间的相对位置。`
 
 export function parseFloorText(text) {
@@ -167,6 +168,7 @@ export function customSource(doc) {
   plan.furniture.forEach((f, i) => {
     const angle = doc.angles?.[i]
     if ([0, 90, 180, 270].includes(angle)) f.angle = angle
+    if (doc.frontUnknown?.[i] === true) f.frontUnknown = true
     if (
       overlap(f.parts, plan.walls) ||
       plan.furniture.slice(0, i).some((other) => overlap(f.parts, other.parts))
@@ -186,6 +188,7 @@ export function customSource(doc) {
     doors,
     rooms,
     furniture,
+    ...(plan.furniture.some(f=>f.frontUnknown) ? {frontUnknown:plan.furniture.map(f=>!!f.frontUnknown)} : {}),
     ...(plan.furniture.some((f) => f.angle != null)
       ? { angles: plan.furniture.map((f) => f.angle ?? null) }
       : {}),
@@ -196,6 +199,8 @@ export function customSource(doc) {
 export function updatedDocument(source, plan) {
   const doc = JSON.parse(source.text)
   if (source.custom) {
+    if(plan.furniture.some(f=>f.frontUnknown)) doc.frontUnknown=plan.furniture.map(f=>!!f.frontUnknown)
+    else delete doc.frontUnknown
     doc.angles = plan.furniture.map((f) => f.angle ?? null)
     doc.furniture = plan.furniture.map((f) => {
       const [x, y, u, v] = envelope(f.parts)
@@ -230,7 +235,8 @@ export function placeRectangle(plan, { name, width, depth, x, y, id, angle }) {
     plan.furniture.some((f) => f.id !== id && overlap(parts, f.parts))
   )
     throw Error('位置与墙、门洞或家具冲突，或尺寸超出范围。')
-  const item = { id: id || crypto.randomUUID(), name, parts, fixed: false, angle }
+  const prior = id && plan.furniture.find(f=>f.id===id)
+  const item = { ...(prior && (prior.frontUnknown || prior.angle==null) ? {frontUnknown:true} : {}), id: id || crypto.randomUUID(), name, parts, fixed: false, angle }
   return {
     ...plan,
     furniture: id ? plan.furniture.map((f) => (f.id === id ? item : f)) : [...plan.furniture, item],

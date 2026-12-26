@@ -1,0 +1,11 @@
+{
+  "format":"zhijv-floor","version":1,"unit":"mm","name":"二阶段合成客厅",
+  "width":8000,"height":6000,"thickness":120,
+  "walls":[],"doors":[[0,1200,0,2200]],"rooms":[["客厅",4000,4600]],
+  "furniture":[
+    ["沙发",2000,1500,1400,800,false],
+    ["茶几",2100,2600,1000,500,false],
+    ["电视柜",6300,1600,1200,600,false]
+  ],
+  "angles":[0,null,90]
+}

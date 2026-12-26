@@ -1,3 +1,4 @@
+import { beginSpatial, claimRound } from '../agent/spatialTools.js'
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
 import { parseEnv } from 'node:util'
@@ -8,7 +9,7 @@ import { rememberChanges } from '../../shared/planning/spatialMemory.js'
 import { change } from '../../shared/layouts/layout.js'
 import { sameLayout } from '../../shared/layouts/projects.js'
 import { readProject } from './import.js'
-import { chat, floorIntent, planDay } from '../agent/agent.js'
+import { chat, floorIntent, floorActions, planDay } from '../agent/agent.js'
 
 import { createAuth } from '../auth/auth.js'
 
@@ -109,11 +110,13 @@ export function createAppServer(config) {
     const s = sessions.get(key)
     s.time = Date.now()
     if (path === '/cancel') {
+      if(s.spatial?.id===data.taskId) delete s.spatial
       if (s.job && s.job.id === data.requestId) s.job.controller.abort()
       res.setHeader('Content-Type', 'application/json')
       return res.end('{}')
     }
     if (s.busy) return fail(409, '请等待当前调整完成')
+    if(path!=='/floor-chat' && path!=='/state' && path!=='/export') delete s.spatial
     // A duplicated tab can share a session ID with an older view. Compare
     // before any work, while this session is idle. /state refreshes the view.
     if (path !== '/state' && path !== '/import' && data.resume != null && !sameLayout(s.list, data.resume))
@@ -174,8 +177,14 @@ export function createAppServer(config) {
         catch(e) { return fail(409,e.message) }
       }
       requests = requests.filter((t) => Date.now() - t < 60000)
-      if (active >= 3 || requests.length >= 12) return fail(429, '请求较多，请稍后再试')
-      requests.push(Date.now())
+      const continuation=path==='/floor-chat' && data.taskId!=null
+      if (active >= 3 || (!continuation && requests.length >= 12)) return fail(429, '请求较多，请稍后再试')
+      if(continuation){
+        try { claimRound(s.spatial,data) } catch(e) { return fail(409,e.message) }
+      } else {
+        delete s.spatial
+        requests.push(Date.now())
+      }
       active++
       s.busy = true
       const controller = new AbortController()
@@ -191,7 +200,22 @@ export function createAppServer(config) {
           return
         }
         if (path === '/floor-chat') {
-          emit(await floorIntent(text, data.context, controller.signal))
+          if(continuation){
+            const job=s.spatial
+            const steps=await floorActions(job,data.feedback,controller.signal)
+            controller.signal.throwIfAborted()
+            if(job!==s.spatial) return emit({error:'空间试摆已过期。'})
+            job.last=steps
+            emit({taskId:job.id,steps})
+          }else{
+            const out=await floorIntent(text,data.context,controller.signal)
+            controller.signal.throwIfAborted()
+            if(out.task?.mode==='adjust'){
+              s.spatial=beginSpatial(text,data.context,out.task)
+              out.taskId=s.spatial.id
+            }
+            emit(out)
+          }
           return
         }
         emit({ step: '正在理解需求' })

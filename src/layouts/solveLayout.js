@@ -3,8 +3,7 @@ import { diningTable, diningSeat, diningIssues } from '../../shared/layouts/dini
 import { alignmentText, measureAlignment, openings } from '../../shared/layouts/alignment.js'
 import { simulateFloor, floorStats, associations } from '../../shared/simulation/floorSimulation.js'
 import { externalGrid, analyzePath } from '../../shared/layouts/external.js'
-import { floorTrips } from '../../shared/simulation/floorSimulation.js'
-import { widths } from '../../shared/simulation/simulation.js'
+import { protectedRoutes } from '../../shared/simulation/protectedRoutes.js'
 import { verifyRequirements } from '../../shared/layouts/validator.js'
 
 function offsets(plan, item, door) {
@@ -69,16 +68,6 @@ function translate(plan,group,x,y) {
     furniture.push({...f,parts,dx:(f.dx||0)+dx,dy:(f.dy||0)+dy})
   }
   return {plan:{...plan,furniture},moves,changed:moves.map(m=>m.id)}
-}
-
-export function protectedRoutes(plan, settings) {
-  const sets=floorTrips(plan,settings.from,settings.to).sets
-  const paths=[...new Map(Object.values(sets).flat().map(t=>[t.key,t])).values()]
-  const grid=externalGrid(plan)
-  return paths.flatMap(({from,to})=>{
-    const width=[...widths].reverse().find(w=>!analyzePath(grid,from,to,w).reason)
-    return width ? [{from,to,width}] : []
-  })
 }
 
 export function solveLayout(plan,settings,limits,report=()=>{},ranking) {
